@@ -1,7 +1,7 @@
 //! Search Crab Cage evidence without joining its compilation/scoring hot path.
 //! cargo run --example crab_memory -- /path/to/crab-out "L0113 comparison"
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -27,7 +27,7 @@ struct Record {
     failure: Option<CaseFailure>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize, PartialOrd, Ord, PartialEq, Eq)]
 struct CaseFailure {
     id: String,
     input: String,
@@ -41,7 +41,38 @@ struct Diagnostic {
     message: String,
 }
 
-fn import(out: &Path) -> Result<IndexedKnowledgeGraph, Box<dyn Error>> {
+#[derive(Default)]
+struct Failures {
+    by_candidate: HashMap<NodeId, CaseFailure>,
+    cases: HashMap<String, NodeId>,
+}
+
+impl Failures {
+    fn export(mut self, graph: &IndexedKnowledgeGraph) -> serde_json::Value {
+        let mut counts = BTreeMap::new();
+        for case in self.cases.values() {
+            for (candidate, _) in graph.neighbors_by_relation(
+                *case,
+                "evidence",
+                PropertyValue::Label("shares_failed_case".into()),
+            ) {
+                if let Some(failure) = self.by_candidate.remove(&candidate) {
+                    *counts.entry(failure).or_insert(0u64) += 1;
+                }
+            }
+        }
+        let rows: Vec<_> = counts
+            .into_iter()
+            .map(|(failure, count)| serde_json::json!({"failure": failure, "count": count}))
+            .collect();
+        serde_json::json!({"schema": 1, "failures": rows})
+    }
+}
+
+fn import_run(
+    out: &Path,
+    mut export: Option<&mut Failures>,
+) -> Result<IndexedKnowledgeGraph, Box<dyn Error>> {
     let mut graph = IndexedKnowledgeGraph::new();
     let evidence = graph.graph.properties.register("evidence");
     let mut codes: HashMap<String, NodeId> = HashMap::new();
@@ -68,10 +99,14 @@ fn import(out: &Path) -> Result<IndexedKnowledgeGraph, Box<dyn Error>> {
             return Err(format!("invalid candidate hash on line {}", index + 1).into());
         }
         let source_path = out.join("work").join(format!("{}.rs", record.hash));
-        let source = match fs::read_to_string(&source_path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(error.into()),
+        let source = if export.is_some() {
+            String::new()
+        } else {
+            match fs::read_to_string(&source_path) {
+                Ok(source) => source,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => return Err(error.into()),
+            }
         };
         let diagnostic_text = record
             .diagnostics
@@ -103,6 +138,9 @@ fn import(out: &Path) -> Result<IndexedKnowledgeGraph, Box<dyn Error>> {
             let props = || vec![(evidence, PropertyValue::Label("shares_failed_case".into()))];
             graph.add_edge(case, candidate, 1.0, props());
             graph.add_edge(candidate, case, 1.0, props());
+            if let Some(rows) = &mut export {
+                rows.by_candidate.insert(candidate, f);
+            }
         }
         for diagnostic in record.diagnostics {
             let code = *codes.entry(diagnostic.code.clone()).or_insert_with(|| {
@@ -117,7 +155,14 @@ fn import(out: &Path) -> Result<IndexedKnowledgeGraph, Box<dyn Error>> {
             graph.add_edge(candidate, code, 1.0, props());
         }
     }
+    if let Some(rows) = export {
+        rows.cases = cases;
+    }
     Ok(graph)
+}
+
+fn import(out: &Path) -> Result<IndexedKnowledgeGraph, Box<dyn Error>> {
+    import_run(out, None)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -126,6 +171,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         .next()
         .ok_or("usage: crab_memory RUN_DIRECTORY QUERY...")?;
     let query = args.collect::<Vec<_>>().join(" ");
+    if query == "--failures-json" {
+        let mut failures = Failures::default();
+        let graph = import_run(Path::new(&out), Some(&mut failures))?;
+        println!("{}", failures.export(&graph));
+        return Ok(());
+    }
     if query.is_empty() {
         return Err("supply a search query".into());
     }
@@ -147,6 +198,35 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_counts_equal_wrong_answers_and_omits_source_and_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("work")).unwrap();
+        // An unreadable source must not affect export.
+        fs::create_dir(dir.path().join("work/aaaaaaaaaaaaaaaa.rs")).unwrap();
+        let mut lines = String::new();
+        for (hash, actual) in [
+            ("aaaaaaaaaaaaaaaa", "3"),
+            ("bbbbbbbbbbbbbbbb", "3"),
+            ("cccccccccccccccc", "4"),
+        ] {
+            let record = serde_json::json!({"hash":hash, "status":"scored", "note":"private", "failure":{
+                "id":"a", "input":"1", "expected":"2", "actual":actual
+            }});
+            lines.push_str(&format!("{record}\n"));
+        }
+        fs::write(dir.path().join("journal.jsonl"), lines).unwrap();
+        let mut rows = Failures::default();
+        let graph = import_run(dir.path(), Some(&mut rows)).unwrap();
+        let export = rows.export(&graph);
+        assert_eq!(export["schema"], 1);
+        assert_eq!(export["failures"].as_array().unwrap().len(), 2);
+        assert_eq!(export["failures"][0]["count"], 2);
+        assert_eq!(export["failures"][0]["failure"]["actual"], "3");
+        assert_eq!(export["failures"][1]["count"], 1);
+        assert!(!export.to_string().contains("private"));
+    }
 
     #[test]
     fn finds_related_failures_without_sources_or_diagnostics() {
