@@ -12,10 +12,14 @@ cargo test --example crab_memory
 ```
 
 It indexes `journal.jsonl` and the available `work/<hash>.rs` programs, links
-candidates through shared diagnostic codes, and combines BM25 seed retrieval
+candidates through shared diagnostic codes or failed case IDs, and combines BM25 seed retrieval
 with graph traversal. Results carry the run path, journal line, candidate hash,
 source path and recorded status. Missing source files leave metadata searchable.
-A crash fragment at the end is ignored; malformed complete lines are errors.
+For wrong answers, search by case ID, input, expected output or actual output.
+A match can lead to other candidates that failed the same case in this run.
+Older records without a failure field remain searchable. The importer streams
+journal lines and ignores a torn final record, even mid-UTF-8 character.
+Malformed complete lines are errors.
 No model, embeddings, network service or new dependencies are needed.
 
 A candidate hash is accepted only when it is exactly 16 hexadecimal characters.

@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use grap::{FusionWeights, IndexedKnowledgeGraph, NodeId, PropertyValue};
@@ -23,6 +24,15 @@ struct Record {
     score: Option<f64>,
     #[serde(default)]
     diagnostics: Vec<Diagnostic>,
+    failure: Option<CaseFailure>,
+}
+
+#[derive(Deserialize)]
+struct CaseFailure {
+    id: String,
+    input: String,
+    expected: String,
+    actual: String,
 }
 
 #[derive(Deserialize)]
@@ -35,16 +45,21 @@ fn import(out: &Path) -> Result<IndexedKnowledgeGraph, Box<dyn Error>> {
     let mut graph = IndexedKnowledgeGraph::new();
     let evidence = graph.graph.properties.register("evidence");
     let mut codes: HashMap<String, NodeId> = HashMap::new();
-    let text = fs::read_to_string(out.join("journal.jsonl"))?;
-    let lines: Vec<_> = text.split('\n').collect();
-    for (index, line) in lines.iter().enumerate() {
-        if line.trim().is_empty() {
+    let mut cases: HashMap<String, NodeId> = HashMap::new();
+    let mut reader = BufReader::new(fs::File::open(out.join("journal.jsonl"))?);
+    let mut line = Vec::new();
+    for index in 0usize.. {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let record: Record = match serde_json::from_str(line) {
+        let record: Record = match serde_json::from_slice(&line) {
             Ok(record) => record,
             // Crab Cage permits an incomplete final record after a crash.
-            Err(_) if index + 1 == lines.len() && !text.ends_with('\n') => break,
+            Err(_) if !line.ends_with(b"\n") => break,
             Err(error) => return Err(format!("journal line {}: {error}", index + 1).into()),
         };
         // The 16-hex check stops path traversal through the hash. It is not
@@ -64,13 +79,31 @@ fn import(out: &Path) -> Result<IndexedKnowledgeGraph, Box<dyn Error>> {
             .map(|d| format!("{} {}", d.code, d.message))
             .collect::<Vec<_>>()
             .join("\n");
+        let failure = record
+            .failure
+            .as_ref()
+            .map(|f| {
+                format!(
+                    "\nfailed case: {}\ninput: {}\nexpected: {}\nactual: {}",
+                    f.id, f.input, f.expected, f.actual
+                )
+            })
+            .unwrap_or_default();
         let candidate = graph.add_node(
-            &format!("run: {}\njournal line: {}\nhash: {}\njournal status: {}\nscore: {:?}\ngate: {}\nproposer: {}\nnote: {}\nsource: {}\n{}\n{}",
+            &format!("run: {}\njournal line: {}\nhash: {}\njournal status: {}\nscore: {:?}\ngate: {}\nproposer: {}\nnote: {}\nsource: {}\n{}\n{}{failure}",
                 out.display(), index + 1, record.hash, record.status, record.score,
                 record.gate, record.proposer, record.note,
                 source_path.display(), source, diagnostic_text),
             Some(&record.hash), None,
         );
+        if let Some(f) = record.failure {
+            let case = *cases
+                .entry(f.id.clone())
+                .or_insert_with(|| graph.add_node(&format!("failed case {}", f.id), None, None));
+            let props = || vec![(evidence, PropertyValue::Label("shares_failed_case".into()))];
+            graph.add_edge(case, candidate, 1.0, props());
+            graph.add_edge(candidate, case, 1.0, props());
+        }
         for diagnostic in record.diagnostics {
             let code = *codes.entry(diagnostic.code.clone()).or_insert_with(|| {
                 graph.add_node(
@@ -114,6 +147,38 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_related_failures_without_sources_or_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.jsonl");
+        let mut bytes = concat!(
+            r#"{"hash":"aaaaaaaaaaaaaaaa","status":"scored","failure":{"id":"ramp","input":"1","expected":"2","actual":"overflowmarker"}}"#, "\r\n",
+            r#"{"hash":"bbbbbbbbbbbbbbbb","status":"scored","failure":{"id":"ramp","input":"1","expected":"2","actual":"3"}}"#, "\n",
+            r#"{"hash":"cccccccccccccccc","status":"scored","failure":{"id":"spikes","input":"1","expected":"2","actual":"3"}}"#, "\n"
+        ).as_bytes().to_vec();
+        bytes.extend_from_slice(b"{\"note\":\"\xf0\x9f");
+        fs::write(&path, &bytes).unwrap();
+        let graph = import(dir.path()).unwrap();
+        assert_eq!(graph.search("overflowmarker", 10).len(), 1);
+        let hits = graph.search_and_traverse(
+            "overflowmarker",
+            5,
+            &["evidence"],
+            0.0,
+            2,
+            10,
+            FusionWeights::default(),
+        );
+        assert!(hits
+            .iter()
+            .any(|r| r.text.contains("bbbbbbbbbbbbbbbb")
+                && r.text.contains("expected: 2\nactual: 3")));
+        assert!(!hits.iter().any(|r| r.text.contains("cccccccccccccccc")));
+        bytes.push(b'\n');
+        fs::write(&path, bytes).unwrap();
+        assert!(matches!(import(dir.path()), Err(e) if e.to_string().contains("journal line 4")));
+    }
 
     #[test]
     fn retrieves_real_source_and_related_diagnostic_evidence() {
