@@ -46,6 +46,7 @@ fn pygrap(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rust_evidence::rust_evidence, m)?)?;
     m.add_function(wrap_pyfunction!(probe_sites::probe_sites, m)?)?;
     m.add_function(wrap_pyfunction!(cargo_facts::cargo_facts, m)?)?;
+    m.add_function(wrap_pyfunction!(cargo_facts::cargo_test_layout, m)?)?;
 
     // Register wire submodule
     wire::register(m)?;

@@ -94,6 +94,10 @@ edit active.
 | `RRF-FUSION` through `rrf_fuse` | Lost | Lost |
 | `RRF-RETRIEVAL` through `rank` | Retained | Retained |
 
+Continue with [verification repair](verification-repair.md) to build a
+test for the two lost detections, run it against the current code and
+inspect a verified patch. The repair uses these same two directories.
+
 The review shows the earlier assertion, changed assertion lines and links
 to the repeated runs. New plans save up to 280 characters of each assertion's
 opening line. Line shifts alone do not count as text changes. A multiline

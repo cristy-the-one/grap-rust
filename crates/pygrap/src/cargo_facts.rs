@@ -100,6 +100,20 @@ fn function(
     rows.append(row)
 }
 
+fn is_assertion(call: &syn::Macro) -> bool {
+    call.path.segments.last().is_some_and(|id| {
+        matches!(
+            name(&id.ident).as_str(),
+            "assert"
+                | "assert_eq"
+                | "assert_ne"
+                | "debug_assert"
+                | "debug_assert_eq"
+                | "debug_assert_ne"
+        )
+    })
+}
+
 #[derive(Default)]
 struct Assertions(Vec<(usize, usize)>);
 
@@ -107,21 +121,96 @@ impl<'ast> Visit<'ast> for Assertions {
     fn visit_item(&mut self, _: &'ast Item) {}
 
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
-        if let Some(id) = call.path.segments.last() {
-            if matches!(
-                name(&id.ident).as_str(),
-                "assert"
-                    | "assert_eq"
-                    | "assert_ne"
-                    | "debug_assert"
-                    | "debug_assert_eq"
-                    | "debug_assert_ne"
-            ) {
-                let position = call.path.span().start();
-                self.0.push((position.line, position.column + 1));
-            }
+        if is_assertion(call) {
+            let position = call.path.span().start();
+            self.0.push((position.line, position.column + 1));
         }
     }
+}
+
+// Only whole statements can be removed from a candidate. In particular, do
+// not treat an assertion embedded in a larger expression as a statement.
+#[derive(Default)]
+struct Statements(Vec<(usize, usize, usize, usize)>);
+
+impl<'ast> Visit<'ast> for Statements {
+    fn visit_item(&mut self, _: &'ast Item) {}
+
+    fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+        let call = match stmt {
+            syn::Stmt::Macro(m) => Some(&m.mac),
+            syn::Stmt::Expr(Expr::Macro(m), _) => Some(&m.mac),
+            _ => None,
+        };
+        if let Some(call) = call.filter(|m| is_assertion(m)) {
+            let pos = call.path.span().start();
+            let bytes = stmt.span().byte_range();
+            self.0
+                .push((pos.line, pos.column + 1, bytes.start, bytes.end));
+        }
+        visit::visit_stmt(self, stmt);
+    }
+}
+
+fn layout(
+    items: &[Item],
+    prefix: &str,
+    cases: &Bound<'_, PyList>,
+    scopes: &Bound<'_, PyList>,
+) -> PyResult<()> {
+    for item in items {
+        match item {
+            Item::Mod(m) => {
+                if let Some((braces, nested)) = &m.content {
+                    let scope = format!("{prefix}{}::", name(&m.ident));
+                    scopes.append((&scope, braces.span.close().byte_range().start))?;
+                    layout(nested, &scope, cases, scopes)?;
+                }
+            }
+            Item::Fn(f) if f.attrs.iter().any(|a| a.path().is_ident("test")) => {
+                let sig = &f.sig;
+                let plain = sig.asyncness.is_none()
+                    && sig.unsafety.is_none()
+                    && sig.constness.is_none()
+                    && sig.abi.is_none()
+                    && sig.inputs.is_empty()
+                    && sig.generics.params.is_empty()
+                    && matches!(sig.output, syn::ReturnType::Default)
+                    && f.attrs
+                        .iter()
+                        .all(|a| a.path().is_ident("test") || a.path().is_ident("doc"));
+                let mut statements = Statements::default();
+                statements.visit_block(&f.block);
+                let row = PyDict::new(cases.py());
+                row.set_item("name", name(&sig.ident))?;
+                row.set_item("scope", prefix)?;
+                row.set_item("line", sig.fn_token.span.start().line)?;
+                row.set_item("start", sig.fn_token.span.byte_range().start)?;
+                row.set_item("body", sig.ident.span().byte_range().end)?;
+                row.set_item("end", f.block.brace_token.span.close().byte_range().end)?;
+                row.set_item("plain", plain)?;
+                row.set_item("statements", statements.0)?;
+                cases.append(row)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Locations for generating sibling tests without changing cargo_facts' test tuples.
+#[pyfunction]
+pub fn cargo_test_layout<'py>(py: Python<'py>, source: &str) -> PyResult<Bound<'py, PyDict>> {
+    let file =
+        syn::parse_str::<syn::File>(source).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let result = PyDict::new(py);
+    let cases = PyList::empty(py);
+    let scopes = PyList::empty(py);
+    scopes.append(("", source.len()))?;
+    layout(&file.items, "", &cases, &scopes)?;
+    result.set_item("cases", cases)?;
+    result.set_item("scopes", scopes)?;
+    Ok(result)
 }
 
 fn tests(items: &[Item], prefix: &str, out: &Bound<'_, PyList>) -> PyResult<()> {

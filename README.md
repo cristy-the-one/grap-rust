@@ -48,6 +48,11 @@ numerical assertion with a finiteness check. The tests pass, yet two edits
 that used to fail now pass on the fusion path. Inspect the old assertion
 alongside the two new runs, or compare saved runs without rebuilding.
 
+**Recover a lost assertion** with the [verification repair guide](docs/verification-repair.md).
+Grap builds a focused Rust test from the earlier fixture and checks it
+against the current implementation and the escaped edits. A repeated failure
+on the original build gets a separate report for investigation.
+
 The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
 including ranking changes and the limits of sharded text scoring.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from copy import copy
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 import subprocess
@@ -118,6 +119,21 @@ class CargoProject:
     def __init__(self, root):
         self.root = root.resolve(strict=True)
         self.package, self.files = _snapshot(self.root)
+        self._index()
+
+    def with_test_sources(self, replacements):
+        """Parse a separate candidate snapshot, retaining the original build inputs."""
+        if not all(path in self.files and path.endswith(".rs") for path in replacements):
+            raise ValueError("expected an existing Rust source file")
+        candidate = copy(self)
+        candidate.files = {**self.files, **replacements}
+        candidate._index()
+        if ({k: f["digest"] for k, f in self.functions.items()} !=
+                {k: f["digest"] for k, f in candidate.functions.items()}):
+            raise ValueError("candidate changed a library function")
+        return candidate
+
+    def _index(self):
         self.hashes = {k: digest(v) for k, v in sorted(self.files.items())}
         self.revision = snapshot_digest(self.hashes)
         self.functions, self.tests, self.calls = {}, {}, {}
@@ -180,16 +196,26 @@ class CargoProject:
             changes[matches[0]] = "selected"
         return dict(locations=locations, functions=changes, gaps=[])
 
+    def _git(self, *args):
+        result = subprocess.run(["git", "--no-optional-locks", *args], cwd=self.root, timeout=30,
+                                stdin=subprocess.DEVNULL, capture_output=True)
+        if result.returncode:
+            raise ValueError(result.stderr.decode("utf-8", "replace")[:500])
+        return result.stdout
+
+    def commit(self, ref):
+        return self._git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
+
+    def committed_source(self, commit, path):
+        if path not in self.files or not path.endswith(".rs"):
+            raise ValueError("unknown source file in Git reference")
+        prefix = self._git("rev-parse", "--show-prefix").decode().strip()
+        return self._git("cat-file", "blob", f"{commit}:{prefix}{path}")
+
     def since(self, ref, files=()):
         """Compare committed and working function bodies, including untracked modules."""
-        def git(*args):
-            result = subprocess.run(["git", "--no-optional-locks", *args], cwd=self.root, timeout=30,
-                                    stdin=subprocess.DEVNULL, capture_output=True)
-            if result.returncode:
-                raise ValueError(result.stderr.decode("utf-8", "replace")[:500])
-            return result.stdout
-
-        commit = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
+        git = self._git
+        commit = self.commit(ref)
         prefix = git("rev-parse", "--show-prefix").decode().strip()
         old = {p.decode() for p in git("ls-tree", "-r", "-z", "--name-only", commit, "--", "src").split(b"\0")
                if p.endswith(b".rs")}

@@ -11,18 +11,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "mcp-server"))
 
 import pygrap  # noqa: E402
-from grap_mcp.evidence.cargo_impact import plan, record_assessments, selected_profile  # noqa: E402
 from grap_mcp.evidence.cargo_project import CargoProject  # noqa: E402
-from grap_mcp.evidence.cargo_runner import execute  # noqa: E402
 from grap_mcp.evidence.impact_archive import read_campaign  # noqa: E402
-from grap_mcp.evidence.impact_history import compare, describe, record_history, regression_scope  # noqa: E402
-from grap_mcp.evidence.impact_review import render_impact  # noqa: E402
-
-
-def _save(path, data):
-    with path.open("x", encoding="utf-8") as file:
-        json.dump(data, file, indent=2)
-        file.write("\n")
+from grap_mcp.evidence.impact_campaign import campaign  # noqa: E402
+from grap_mcp.evidence.impact_history import describe, regression_scope  # noqa: E402
 
 
 def main(argv=None):
@@ -55,25 +47,9 @@ def main(argv=None):
             changes = regression_scope(previous, project)
         else:
             changes = project.at(args.at) if args.at else project.since(args.base, args.file)
-        args.out.mkdir(parents=True, exist_ok=False)
-        report = plan(project, args.profile, changes, args.out / "graph", args.limit)
-        _save(args.out / "plan.json", report)
-        if args.run:
-            template = (HERE / "templates" / "impact_runtime.rs").read_text("utf-8")
-            report.update(execute(project, report, template, args.out, args.timeout))
-            if not report.get("blocked"):
-                record_assessments(report, args.out / "graph")
-            if previous:
-                report["regression"] = compare(previous, report)
-                report["impact_exit_code"] = report["exit_code"]
-                report["exit_code"] = report["regression"]["exit_code"]
-                record_history(report, args.out / "graph")
-            if selected := selected_profile(report):
-                _save(args.out / "selected-profile.json", selected)
-                report["selected"] = sorted({t for req in selected["requirements"] for t in req["tests"]})
-            _save(args.out / "report.json", report)
-        with (args.out / "review.html").open("x", encoding="utf-8") as file:
-            file.write(render_impact(report))
+        template = (HERE / "templates" / "impact_runtime.rs").read_text("utf-8") if args.run else None
+        report = campaign(project, args.profile, changes, args.out, limit=args.limit,
+                          timeout=args.timeout, template=template, previous=previous)
     except (OSError, ValueError, ImportError, TypeError, KeyError, subprocess.TimeoutExpired, pygrap.GraphError) as exc:
         parser.error(str(exc))
     if args.json:

@@ -12,7 +12,7 @@ from .search import greedy_cover
 from .verification import step
 
 
-def _links(project, profile):
+def load_links(project, profile):
     doc, source = _document(profile, "requirements")
     if doc["project"] != project.package:
         raise ValueError("profile project must equal the Cargo package name")
@@ -110,7 +110,7 @@ def _selected_tests(project, names):
 def plan(project, profile, changes, graph_dir, limit):
     if limit < 1:
         raise ValueError("edit limit must be positive")
-    requirements, profile_source = _links(project, profile)
+    requirements, profile_source = load_links(project, profile)
     graph = ImpactGraph(project, requirements, graph_dir)
     routes, gaps, tests, edits = [], list(changes["gaps"]), set(), []
     for key in sorted(changes["functions"]):
