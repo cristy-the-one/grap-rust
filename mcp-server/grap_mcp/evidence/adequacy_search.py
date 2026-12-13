@@ -141,11 +141,49 @@ def _minimum(masks, goal):
     return visit(goal)
 
 
-def search(laws, plans, depth, *, budget=MAX_CELLS):
+def _permitted(zone, patterns):
+    """Subtract excluded timed prefixes at exactly their last event.
+
+    Split at the first differing delay. A final None excludes every delay
+    of an event after the exact earlier times. Descendants inherit the cut.
+    """
+    regions = [zone]
+    for delays in patterns:
+        kept = []
+        for region in regions:
+            for i, delay in enumerate(delays, 1):
+                if delay is None:
+                    break
+                if -region[i - 1][i] > delay or region[i][i - 1] < delay:
+                    kept.append(region)
+                    break
+                before = _bound(region, i, i - 1, delay - 1)
+                after = _bound(region, i - 1, i, -delay - 1)
+                kept.extend(part for part in (before, after) if part is not None)
+                region = _bound(_bound(region, i, i - 1, delay), i - 1, i, -delay)
+        regions = kept
+    return regions
+
+
+def _next(classes):
+    """Minimize the largest surviving group, then the pairs left together."""
+    def cost(index):
+        sizes = [len(g) for g in classes[index]]
+        return max(sizes), sum(n * n for n in sizes), index
+
+    return min(range(len(classes)), key=cost)
+
+
+def search(laws, plans, depth, *, budget=MAX_CELLS, interview=None):
     """Cover all distinguishable pairs up to depth with common-prefix questions."""
     ranks = [p["rank"] for p in plans]
     pairs = list(combinations(range(len(plans)), 2))
     report = dict(depth=depth, ranks=ranks, pairs=len(pairs), cells=0, budget=budget, probes=[])
+    excluded = defaultdict(list)
+    if interview is not None:
+        report["selection"] = "adaptive"
+        for cut in interview["excluded"]:
+            excluded[tuple(cut["events"])].append(cut["delays"])
     if len(plans) < 2:
         return dict(report, state="insufficient", reason="At least two certified controllers are needed.")
     language = _language(laws)
@@ -160,7 +198,8 @@ def search(laws, plans, depth, *, budget=MAX_CELLS):
         i = len(prefix) + 1
         for event in events:
             word = (*prefix, event)
-            for values, subset in _outputs(plans, states, event, i, zone):
+            regions = _permitted(zone, excluded.get(word, ()))
+            for values, subset in (cell for r in regions for cell in _outputs(plans, states, event, i, r)):
                 if report["cells"] >= budget:
                     return dict(report, state="incomplete", reason="Symbolic search budget exhausted.")
                 report["cells"] += 1
@@ -187,7 +226,14 @@ def search(laws, plans, depth, *, budget=MAX_CELLS):
         classes.append(list(groups.values()))
     report.update(partitions=len(best), response_classes=classes, unresolved=unresolved,
                   separated=len(pairs) - len(unresolved))
-    for index in _minimum(masks, goal):
+    if interview is not None and goal:
+        index = _next(classes)
+        selected = [index]
+        report.update(worst_case=max(map(len, classes[index])), reachable=report["separated"],
+                      separated=masks[index].bit_count())
+    else:
+        selected = _minimum(masks, goal)
+    for index in selected:
         mask = masks[index]
         probe = best[mask][1]
         probe["partition"] = index + 1

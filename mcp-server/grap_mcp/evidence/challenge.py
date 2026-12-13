@@ -105,7 +105,7 @@ def _status(result, report, generated, checks):
 def challenge(project, profile, rules, folder, *, run=False, mutate=(), template=None, limit=16, timeout=10,
               shrink_limit=32, diagnose=False, diagnosis_limit=8, distinguish=False, probe_limit=32,
               generalize=False, generalize_limit=128, synthesize=False, synthesis_limit=None,
-              prove=False, proof_limit=4096, adequacy=False, adequacy_depth=4):
+              prove=False, proof_limit=4096, adequacy=False, adequacy_depth=4, interview=None):
     """Build a test-only candidate and keep its observations separate from injected edits."""
     if type(shrink_limit) is not int or not 1 <= shrink_limit <= 512:
         raise ValueError("shrink limit must be between 1 and 512")
@@ -117,6 +117,8 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
         raise ValueError("generalization limit must be between 1 and 512")
     if type(adequacy_depth) is not int or not 1 <= adequacy_depth <= 5:
         raise ValueError("adequacy depth must be between 1 and 5")
+    if interview is not None:
+        adequacy = True
     if synthesis_limit is None:
         synthesis_limit = 8 if adequacy else 2
     if type(synthesis_limit) is not int or not 1 <= synthesis_limit <= 8:
@@ -125,6 +127,10 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
         raise ValueError(f"proof limit must be between 1 and {MAX_STATES}")
     links, profile_ref = load_links(project, profile)
     laws, law_ref, rust = compile_laws(project, links, rules)
+    if interview is not None:
+        selected = laws.get(interview["law"], {})
+        if selected.get("kind") != "state_machine" or selected["model"]["driver"] != "library":
+            raise ValueError("the interview needs a library state machine law")
     generated = {law["test"]: key for key, law in laws.items()}
     if SOURCE in project.files and project.files[SOURCE].replace(b"\r\n", b"\n") != rust:
         raise ValueError(f"{SOURCE} already exists with different contents")
@@ -192,6 +198,6 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
         synthesize_states(project, links, rules, result, checks, evidence, timeout,
                           report.get("lock_sha256") if run else None, synthesis_limit, distinguish or generalize,
                           proof_limit=proof_limit if prove or adequacy else None,
-                          adequacy_depth=adequacy_depth if adequacy else None)
+                          adequacy_depth=adequacy_depth if adequacy else None, interview=interview)
     _record(result, nodes, evidence / "graph")
     return result

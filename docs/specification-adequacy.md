@@ -10,6 +10,9 @@ Which behavior should the requirement permit?
 no reference implementation, held-out rule, or list of delays to try.
 The original Rust build gets a separate column for comparison.
 
+For one question at a time, use the [requirements interview](interview.md).
+Each answer starts a new search and can change which question comes next.
+
 ## Run the experiment
 
 [Build the Python extension](instrumentation.md#build-the-python-extension)

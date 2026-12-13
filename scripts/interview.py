@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Interview an engineer about timed requirements, certifying fresh designs after each answer."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "mcp-server"))
+
+
+from grap_mcp.evidence.cargo_project import CargoProject  # noqa: E402
+from grap_mcp.evidence.interview import decision_for, open_session  # noqa: E402
+from grap_mcp.evidence.interview_review import exclusion, label, ranks, word  # noqa: E402
+
+
+def _show(session):
+    row = session.current
+    print(f'\nRound {row["number"]}  {row["function"]}  {row["state"]}')
+    print(f'  Certified designs {len(row["designs"])}   Original {row["original"]}')
+    if row["failures"]:
+        print('  Failed laws  ' + ', '.join(row["failures"]))
+    if delta := row["changes"]:
+        print(f'  Rejected from last round  {ranks(delta["eliminated"])}')
+        if delta["unconfirmed"]:
+            print(f'  Compatible but unconfirmed  {ranks(delta["unconfirmed"])}')
+        print(f'  Certified again  {len(delta["retained"])}   New this round  {ranks(delta["new"])}')
+    print(f'  Review  {session.root / row["folder"] / "index.html"}')
+    if audit := row.get("audit"):
+        if audit["necessary"] and audit["sufficient"]:
+            print(f'  Smallest answer set for the {audit["total"]} designs seen so far  {audit["necessary"]}')
+    if row["state"] != "asking":
+        print("  " + row["reason"])
+        return
+    q = row["question"]
+    print(f'\n  From startup  {word(q)} (us)')
+    if q["history"]:
+        prefix = ", ".join(f'{r["event"]}={r["expect"]}' for r in q["history"])
+        print(f'  Entering an output also accepts the earlier results  {prefix}')
+    print(f'  What should {q["event"]} return after {q["after_us"]} us?')
+    for choice in q["choices"]:
+        print(f'    {label(choice)}')
+    print(f'    exclude  {exclusion(q)}')
+    print(f'  Any signed 32-bit output is allowed. At most {q["worst_case"]} current designs fit one value.')
+    print(f'  To answer once, add --run --answer {row["key"]}=VALUE')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", type=Path)
+    parser.add_argument("--profile", type=Path, required=True, help="original requirement links")
+    parser.add_argument("--laws", type=Path, required=True, help="original laws, unchanged throughout")
+    parser.add_argument("--session", type=Path, required=True, help="directory for numbered rounds")
+    parser.add_argument("--law", help="library law to interview when several are supplied")
+    parser.add_argument("--run", action="store_true", help="allow Cargo to build and execute this trusted project")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--interactive", action="store_true", help="ask one question at a time until paused")
+    mode.add_argument("--answer", metavar="KEY=VALUE", help="answer one pending question with an i32 or exclude")
+    parser.add_argument("--why", default="", help="record a reason for --answer")
+    parser.add_argument("--json", action="store_true", help="print the current round as JSON")
+    parser.add_argument("--depth", type=int, default=4, help="events per question (1-5)")
+    parser.add_argument("--limit", type=int, default=8, help="candidate builds per round (1-8)")
+    parser.add_argument("--proof-limit", type=int, default=4096, help="proof states per candidate (1-65536)")
+    parser.add_argument("--timeout", type=float, default=10, help="seconds per test execution")
+    args = parser.parse_args(argv)
+    if not 0 < args.timeout < float("inf"):
+        parser.error("timeout must be positive and finite")
+    if args.interactive and args.json:
+        parser.error("--interactive requires text output")
+    if (args.interactive or args.answer is not None) and not args.run:
+        parser.error("building a round requires --run")
+    if args.why and not args.answer:
+        parser.error("--why needs --answer")
+    try:
+        session = open_session(CargoProject(args.project), args.profile, args.laws, args.session,
+                               law=args.law, limit=args.limit, depth=args.depth, proof_limit=args.proof_limit)
+        if not session.current and not args.run:
+            preview = dict(state="preview", context=session.context, laws=len(session.definitions))
+            print(json.dumps(preview) if args.json else
+                  f'Ready to interview {session.context["law"]}. Use --run to build the first round.')
+            return 0
+        if not session.current or args.answer is not None:
+            session.advance(args.answer, args.why, timeout=args.timeout)
+        while True:
+            if args.json:
+                print(json.dumps(session.current, indent=2))
+                break
+            _show(session)
+            if not args.interactive or session.current["state"] != "asking":
+                break
+            try:
+                reply = input("\nOutput or exclude [optional | reason], Enter to pause > ")
+            except EOFError:
+                break
+            value, _, why = reply.partition("|")
+            if not value.strip():
+                break
+            key = session.current["key"]
+            answer = f"{key}={value.strip()}"
+            try:
+                decision_for(session.current, answer, why)
+            except ValueError as exc:
+                print(exc)
+                continue
+            session.advance(answer, why, timeout=args.timeout)
+        return 2 if session.current["state"] == "incomplete" else 0
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

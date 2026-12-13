@@ -59,19 +59,20 @@ def _answers(suite, project, law, probes, questions, folder):
     return answers
 
 
-def assess(suite, project, result, data, layout, plans, folder):
+def assess(suite, project, result, data, layout, plans, folder, *, interview=None):
     """A failed experiment leaves the original verdict and every proof intact."""
     trial = data["adequacy"]
     trial["state"] = "incomplete"
     laws = [suite.laws[k] for k in data["laws"]]
+    target = laws[0] if interview is None else suite.laws[interview["law"]]
     try:
         for plan in plans:
             _recheck(suite, project, result, data, plan)
-        trial.update(adequacy_search.search(laws, plans, trial["depth"]))
+        trial.update(adequacy_search.search(laws, plans, trial["depth"], interview=interview))
         if trial["state"] != "predicted":
             return
         trial["state"] = "incomplete"
-        observe_candidates(suite, project, laws[0], data["path"], [], plans, folder, trial,
+        observe_candidates(suite, project, target, data["path"], [], plans, folder, trial,
                            lambda base, plan: state_rust.implement(base, data["function"], layout, plan))
         for probe in trial["probes"]:
             expected = list(zip(trial["ranks"], probe["predicted"]))
@@ -81,8 +82,8 @@ def assess(suite, project, result, data, layout, plans, folder):
         for probe in trial["probes"]:
             prompt = (f'From startup, is {_word(probe)} (us) permitted? '
                       f'What must {probe["event"]} return after {probe["after_us"]} us?')
-            questions.append(alternatives(suite, project, laws[0], probe["history"], probe, folder, prompt))
-        answers = _answers(suite, project, laws[0], trial["probes"], questions, folder)
+            questions.append(alternatives(suite, project, target, probe["history"], probe, folder, prompt))
+        answers = _answers(suite, project, target, trial["probes"], questions, folder)
         trial.update(state="confirmed", questions=questions, answers=answers)
         observe_original(suite, project, folder / "original", trial)
     except (ValueError, OSError) as exc:

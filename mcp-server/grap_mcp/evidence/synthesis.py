@@ -139,7 +139,7 @@ def _compare(suite, project, laws, data, layout, plans, folder):
 
 
 def synthesize(project, links, rules, result, checks, evidence, timeout, lock, limit, compare, *,
-               proof_limit=None, adequacy_depth=None):
+               proof_limit=None, adequacy_depth=None, interview=None):
     """Infer once per method across all its library laws. Never adopt an exploratory answer."""
     groups = defaultdict(list)
     for key, law in result["laws"].items():
@@ -148,6 +148,8 @@ def synthesize(project, links, rules, result, checks, evidence, timeout, lock, l
     reports = result["synthesis"] = []
     suite = None
     for (function, driver), keys in sorted(groups.items()):
+        if interview is not None and interview["law"] not in keys:
+            continue
         data = dict(function=function, laws=keys, limit=limit, candidates=[])
         if proof_limit is not None:
             data["proof_limit"] = proof_limit
@@ -189,7 +191,8 @@ def synthesize(project, links, rules, result, checks, evidence, timeout, lock, l
             if compare and len(verified) > 1:
                 _compare(suite, project, laws, data, layout, verified, folder / "comparison")
             if adequacy_depth is not None:
-                adequacy.assess(suite, project, result, data, layout, verified, folder / "adequacy")
+                adequacy.assess(suite, project, result, data, layout, verified, folder / "adequacy",
+                                interview=interview)
         except ValueError as exc:
             data.update(state="incomplete", reason=str(exc))
 

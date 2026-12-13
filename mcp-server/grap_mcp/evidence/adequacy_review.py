@@ -61,11 +61,13 @@ def _question(p, q):
 
 
 def _logs(trial):
+    scope = ('The interview selects one question from the current designs.'
+             if trial.get("selection") == "adaptive" else
+             'The minimum applies to this fixed set of designs and this depth.')
     yield ('<details><summary>Search scope and execution logs</summary><div class="history">'
            f'<p>Explored {trial["cells"]} symbolic regions over all nondecreasing integer µs clocks, including '
            f'simultaneous events. Found {trial["partitions"]} distinct ways to group designs by response. '
-           'Each sequence ends at the first disagreement. The minimum applies to this fixed set of designs '
-           f'and this depth. {_link(trial["source"], "Rust observation tests")}</p>')
+           f'Each sequence ends at the first disagreement. {scope} {_link(trial["source"], "Rust observation tests")}</p>')
     original = trial["original"]
     for i, run in enumerate([original, *trial["runs"]]):
         name = f'#{run["rank"]}' if i else "Original"
@@ -99,9 +101,14 @@ def adequacy_review(trial):
     unit = "pair" if trial["pairs"] == 1 else "pairs"
     labels = sorted({(opt["value"], opt["label"]) for q in trial["questions"]
                      for opt in q["alternatives"] if opt["label"]})
+    if trial.get("selection") == "adaptive":
+        scope = (f'This question leaves at most {trial["worst_case"]} of these designs after an output answer. '
+                 'A fresh search may discover more designs.')
+    else:
+        scope = f'No smaller set separates as many pairs within {depth} events.'
     yield (f'<p><strong>{count} open {noun}</strong> · {len(trial["ranks"])} certified designs · '
            f'{trial["separated"]} of {trial["pairs"]} {unit} distinguished</p>'
-           f'<p>No smaller set separates as many pairs within {depth} events. Each row starts fresh '
+           f'<p>{scope} Each row starts fresh '
            'and stops at the first disagreement. Both runs agreed on each reported output.</p>')
     if labels:
         yield '<p class="sub">' + " · ".join(f'{v} = {escape(name)}' for v, name in labels) + '</p>'

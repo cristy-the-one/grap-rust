@@ -85,6 +85,12 @@ the missing 99 µs boundary and finds four questions that separate all 15
 pairs. Compare their answers with the original build and try a proposed
 answer in a separate suite.
 
+**Decide one requirement at a time** in a [requirements interview](docs/interview.md).
+Answer a question, exclude an inadmissible sequence or pause. Grap checks
+the updated laws and asks the next question using newly certified designs.
+Saying the timer should stay quiet at startup leads to a question about
+early pulses. Requiring a warning leads to a question about time zero.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.
