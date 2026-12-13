@@ -120,7 +120,9 @@ def _evaluate(rule, stream, index):
                 or case["link"] not in ("definition", "definition+junit")):
             return dict(info, state="inconclusive", reason="The run does not establish a directly executed, linked case.")
     try:
-        return dict(info, event_count=len(stream["events"]), **replay(rule, stream))
+        result = replay(rule, stream)
+        return dict(info, event_count=len(stream["events"]),
+                    event_counts=dict(Counter(e["event"] for e in stream["events"])), **result)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"stream {stream['id']}: {exc}") from exc
 
@@ -132,18 +134,24 @@ def _verdict(streams):
     return next(s for s in ("violated", "inconclusive", "not_exercised", "observed") if s in states)
 
 
-def review_temporal(rules, *, verification=None, events=None, requirement=None, run_id=None):
+def review_temporal(rules, *, verification=None, events=None, requirement=None, run_id=None,
+                    local_revision=None):
     if verification is not None:
+        if local_revision is not None:
+            raise ValueError("archive replay uses the verified revision")
         if rules["project"] != verification.project:
             raise ValueError("profile and archive projects differ")
         if run_id is not None and not any(r["id"] == run_id for r in verification.runs.values()):
             raise ValueError(f"unknown run {run_id} at {verification.revision}")
-    elif events is None or run_id is not None:
+    elif (events is None and local_revision is None) or run_id is not None:
         raise ValueError("local replay requires events and does not accept a CI run filter")
     if events:
         revision, captures, source = _read_events(events, rules, verification)
+        if local_revision is not None and revision != local_revision:
+            raise ValueError("capture revision does not match the Rust source SHA-256")
     else:
-        revision, captures, source = verification.revision, {}, None
+        revision = verification.revision if verification is not None else _text(local_revision)
+        captures, source = {}, None
     grouped = defaultdict(list)
     for rule in rules["checks"].values():
         if requirement is None or rule["requirement"] == requirement:
@@ -163,6 +171,7 @@ def review_temporal(rules, *, verification=None, events=None, requirement=None, 
                 digest = sha256(req["text"].encode("utf-8")).hexdigest()
                 row["text_sha256"] = digest
                 trace = verification.trace(key, run_id=run_id)
+                row["implementation_references"] = trace["implementation_references"]
                 index = _case_index(trace)
                 row["assertions"] = inspect_assertions(trace, verification.artifacts, functions)
                 row["linked_tests"] = len(trace["definitions"])

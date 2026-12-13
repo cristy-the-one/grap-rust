@@ -5,6 +5,10 @@ The profile records the engineering interpretation of a requirement. The
 checker reports the events behind each decision and keeps test assertions,
 CI status and observations separate.
 
+If you have source code but no recording, [generate a probe plan](instrumentation.md).
+The planner uses the same profile and can replay a previous capture before
+choosing which observations to collect.
+
 ## Start with the 300 ms heartbeat
 
 From the repository root in PowerShell, use Python 3.11 or newer. Standalone

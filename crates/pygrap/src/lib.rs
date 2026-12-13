@@ -7,6 +7,7 @@ use pyo3::prelude::*;
 mod errors;
 mod indexed_graph;
 mod lifecycle;
+mod probe_sites;
 mod retrieval;
 mod rust_evidence;
 mod sharded_graph;
@@ -42,6 +43,7 @@ fn pygrap(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(rust_evidence::rust_evidence, m)?)?;
+    m.add_function(wrap_pyfunction!(probe_sites::probe_sites, m)?)?;
 
     // Register wire submodule
     wire::register(m)?;
