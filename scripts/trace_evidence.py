@@ -15,13 +15,16 @@ from zipfile import BadZipFile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-server"))
 
 from grap_mcp.evidence.bundle import Bundle  # noqa: E402
+from grap_mcp.evidence.replay import load_rules, review_temporal  # noqa: E402
+from grap_mcp.evidence.temporal_review import display_temporal, render_temporal  # noqa: E402
 from grap_mcp.evidence.proposals import discover, draft_plan, standalone  # noqa: E402
 from grap_mcp.evidence.review import render_comparisons, render_discovery, render_review  # noqa: E402
 from grap_mcp.readers.arxml import ArxmlError  # noqa: E402
 
 
 def inspect(bundle, args, pygrap):
-    if not (args.requirement or args.signal or args.matrix or args.gaps or args.discover or args.contradictions):
+    if not (args.requirement or args.signal or args.matrix or args.gaps or args.discover
+            or args.contradictions or args.temporal):
         counts = Counter((a.project, a.revision) for a in bundle.artifacts)
         return dict(revisions=[dict(project=p, revision=r, files=n)
                                for (p, r), n in sorted(counts.items())])
@@ -31,7 +34,10 @@ def inspect(bundle, args, pygrap):
 
     if not hasattr(pygrap, "PathStep"):
         raise ValueError("rebuild pygrap from this checkout to enable trace_paths")
-    if args.gaps:
+    if args.temporal:
+        rules = load_rules(args.profile or _TEMPORAL_PLAN, archive=True)
+        project = args.project or rules["project"]
+    elif args.gaps:
         plan = load_plan(args.profile or _DEFAULT_PLAN)
         project = args.project or plan["project"]
     else:
@@ -43,6 +49,9 @@ def inspect(bundle, args, pygrap):
         if args.signal:
             return trace_signal(graph, files, args.signal, args.variant)
         verification = Verification(graph, files)
+        if args.temporal:
+            return review_temporal(rules, verification=verification, events=args.events,
+                                   requirement=args.requirement, run_id=args.run)
         if args.contradictions:
             from grap_mcp.evidence.contradictions import contradictions
             return contradictions(verification, requirement=args.requirement, run_id=args.run)
@@ -67,6 +76,7 @@ def inspect(bundle, args, pygrap):
 
 
 _DEFAULT_PLAN = Path(__file__).resolve().parents[1] / "examples" / "kyron-obligations.json"
+_TEMPORAL_PLAN = _DEFAULT_PLAN.with_name("kyron-temporal.json")
 
 
 def display_gaps(result):
@@ -159,6 +169,9 @@ def display(result):
             print(f"{item['project']:20} {item['revision']}  {item['files']:3} files")
         return
     print(f"{result['project']} @ {result['revision']}   {result.get('evidence', '')}".rstrip())
+    if "temporal" in result:
+        display_temporal(result)
+        return
     if "comparisons" in result:
         display_comparisons(result)
         return
@@ -227,6 +240,13 @@ def display(result):
 
 
 def analyze(args):
+    if args.temporal and args.archive.suffix.lower() == ".json":
+        if not args.profile:
+            raise ValueError("use --profile to supply the checks for local replay")
+        if args.run is not None or args.project or args.revision or args.shards != 1 or args.events:
+            raise ValueError("local replay takes a profile and optional requirement, without archive selectors")
+        return review_temporal(load_rules(args.profile, archive=False), events=args.archive,
+                               requirement=args.requirement)
     if args.discover and args.archive.suffix.lower() in {".txt", ".rst", ".reqif"}:
         if args.run is not None or args.revision or args.shards != 1:
             raise ValueError("run, revision and shard selection require an evidence ZIP")
@@ -246,7 +266,7 @@ def analyze(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, help="evidence ZIP or, for --discover, .txt, .rst or .reqif")
+    parser.add_argument("archive", type=Path, help="evidence ZIP, --temporal event JSON or --discover document")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--matrix", action="store_true", help="summarize links for every requirement")
     modes.add_argument("--requirement", help="exact requirement ID")
@@ -255,10 +275,14 @@ def main(argv=None):
     reviews.add_argument("--gaps", action="store_true", help="check the obligation plan, optionally for one requirement")
     reviews.add_argument("--discover", action="store_true", help="derive candidate checks from requirement text")
     reviews.add_argument("--contradictions", action="store_true", help="compare numeric rules, Rust guards, tests and runs")
+    reviews.add_argument("--temporal", action="store_true", help="audit temporal evidence or replay timestamped events")
+    parser.add_argument("--events", type=Path, help="external event JSON to match to a --temporal archive")
+    parser.add_argument("--fail-on-violation", action="store_true",
+                        help="exit 1 for a violation, 2 for incomplete --temporal evidence")
     parser.add_argument("--fail-on-conflict", action="store_true",
                         help="exit 1 for any conflicting input with --contradictions")
     parser.add_argument("--draft-plan", type=Path, help="export --discover proposals as a new JSON plan")
-    parser.add_argument("--profile", type=Path, help="custom --gaps JSON plan (default Kyron sample)")
+    parser.add_argument("--profile", type=Path, help="JSON rules for --gaps or --temporal")
     parser.add_argument("--fail-on-gap", action="store_true", help="exit 1 for any open requirement with --gaps")
     parser.add_argument("--project", help="defaults to kyron for requirements, a-comstack for signals")
     parser.add_argument("--revision", default="", help="unambiguous revision prefix")
@@ -271,17 +295,21 @@ def main(argv=None):
     outputs.add_argument("--json", action="store_true", help="all matched cases and source locators")
     outputs.add_argument("--html", type=Path, help="write a new offline review")
     args = parser.parse_args(argv)
-    review = args.gaps or args.discover or args.contradictions
+    review = args.gaps or args.discover or args.contradictions or args.temporal
     if review and (args.signal or args.matrix or args.parameter is not None or args.executed_only):
         parser.error("reviews accept --requirement and --run and retain all selected evidence")
     if args.fail_on_conflict and not args.contradictions:
         parser.error("--fail-on-conflict requires --contradictions")
-    if not args.gaps and (args.profile is not None or args.fail_on_gap):
-        parser.error("--profile and --fail-on-gap require --gaps")
+    if not args.temporal and (args.events or args.fail_on_violation):
+        parser.error("--events and --fail-on-violation require --temporal")
+    if args.profile and not (args.gaps or args.temporal):
+        parser.error("--profile requires --gaps or --temporal")
+    if not args.gaps and args.fail_on_gap:
+        parser.error("--fail-on-gap requires --gaps")
     if not args.discover and args.draft_plan:
         parser.error("--draft-plan requires --discover")
     if not review and args.html:
-        parser.error("--html requires --gaps, --discover or --contradictions")
+        parser.error("--html requires a review mode")
     if not args.signal and args.variant:
         parser.error("--variant requires --signal")
     if not args.requirement and args.parameter is not None:
@@ -304,15 +332,21 @@ def main(argv=None):
                 json.dump(draft_plan(result), output, indent=2, ensure_ascii=False)
                 output.write("\n")
         if args.html:
-            render = (render_comparisons if args.contradictions else
-                      render_discovery if args.discover else render_review)
+            if args.temporal:
+                render = render_temporal
+            elif args.contradictions:
+                render = render_comparisons
+            else:
+                render = render_discovery if args.discover else render_review
             with args.html.open("x", encoding="utf-8") as output:
                 output.write("\n".join(render(result)))
     except (OSError, ImportError, ValueError, BadZipFile, KeyError, TypeError, SyntaxError,
             ET.ParseError, ArxmlError) as exc:
         parser.error(str(exc))
     if args.html:
-        if args.contradictions:
+        if args.temporal:
+            print(f"Wrote {args.html}   " + ", ".join(f"{n} {s}" for s, n in result["summary"].items()))
+        elif args.contradictions:
             print(f"Wrote {args.html}   Conflicting inputs  {result['summary']['conflicts']}")
         elif args.discover:
             print(f"Wrote {args.html} with {len(result['discovery'])} requirements for review")
@@ -324,6 +358,11 @@ def main(argv=None):
         display(result)
     if args.fail_on_gap and result["open_requirements"]:
         raise SystemExit(1)
+    if args.fail_on_violation:
+        if result["summary"].get("violated"):
+            raise SystemExit(1)
+        if set(result["summary"]) != {"observed"}:
+            raise SystemExit(2)
     if args.fail_on_conflict:
         if result["summary"]["conflicts"]:
             raise SystemExit(1)

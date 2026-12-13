@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "project": "Controller lab",
+  "checks": [
+    {
+      "id": "ack",
+      "requirement": "BUS-01",
+      "kind": "deadline",
+      "claim": "Acknowledge every request within 50 ms, even if responses arrive out of order.",
+      "limit_us": 50000
+    },
+    {
+      "id": "delivery",
+      "requirement": "BUS-02",
+      "kind": "fifo",
+      "claim": "Receive every queued value in insertion order, including repeated payloads."
+    },
+    {
+      "id": "timer",
+      "requirement": "TIMER-01",
+      "kind": "sleep",
+      "claim": "A delay must last at least as long as requested."
+    },
+    {
+      "id": "thread",
+      "requirement": "TASK-01",
+      "kind": "after_yield",
+      "claim": "Resume the task on its dedicated thread after a yield."
+    },
+    {
+      "id": "slots",
+      "requirement": "POOL-01",
+      "kind": "pool",
+      "claim": "Refuse work at capacity and make the released slot available to the next task."
+    }
+  ]
+}

@@ -11,6 +11,12 @@ Which tests verify a 300 ms heartbeat requirement? The example finds the
 299 ms and 300 ms cases and excludes a note that merely mentions the requirement.
 It uses synthetic data and runs without a model or a service.
 
+**Replay the heartbeat tests** with
+`python scripts/trace_evidence.py examples/heartbeat-events.json --temporal --profile examples/heartbeat-rules.json`.
+See the exact events that distinguish 299 ms from 300 ms. The
+[temporal guide](docs/temporal.md) also shows how to record a Rust run, inject
+five faults, and review FIFO, timing, task ownership and pool recovery.
+
 The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
 including ranking changes and the limits of sharded text scoring.
 

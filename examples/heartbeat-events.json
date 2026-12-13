@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "project": "Heartbeat",
+  "revision": "Synthetic boundary trials",
+  "streams": [
+    {
+      "id": "TC-17 and TC-18 · reference",
+      "check": "missing-heartbeat",
+      "lost": 0,
+      "end_us": 500000,
+      "events": [
+        {"seq": 1, "us": 0, "event": "arm"},
+        {"seq": 2, "us": 200000, "event": "heartbeat"},
+        {"seq": 3, "us": 499000, "event": "warning", "active": false},
+        {"seq": 4, "us": 500000, "event": "warning", "active": true}
+      ]
+    },
+    {
+      "id": "TC-17 · stale timer after rearming",
+      "check": "missing-heartbeat",
+      "lost": 0,
+      "end_us": 1300000,
+      "events": [
+        {"seq": 1, "us": 0, "event": "arm"},
+        {"seq": 2, "us": 280000, "event": "disarm"},
+        {"seq": 3, "us": 900000, "event": "warning", "active": false},
+        {"seq": 4, "us": 1000000, "event": "arm"},
+        {"seq": 5, "us": 1299000, "event": "warning", "active": true},
+        {"seq": 6, "us": 1300000, "event": "warning", "active": true}
+      ]
+    },
+    {
+      "id": "TC-18 · late warning",
+      "check": "missing-heartbeat",
+      "lost": 0,
+      "end_us": 310000,
+      "events": [
+        {"seq": 1, "us": 0, "event": "arm"},
+        {"seq": 2, "us": 299000, "event": "warning", "active": false},
+        {"seq": 3, "us": 300000, "event": "warning", "active": false},
+        {"seq": 4, "us": 310000, "event": "warning", "active": true}
+      ]
+    }
+  ]
+}

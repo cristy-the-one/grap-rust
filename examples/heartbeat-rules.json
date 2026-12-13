@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "project": "Heartbeat",
+  "checks": [
+    {
+      "id": "missing-heartbeat",
+      "requirement": "REQ-42",
+      "kind": "silence",
+      "claim": "While armed, warn when the time since arming or the last heartbeat reaches 300 ms.",
+      "limit_us": 300000
+    }
+  ]
+}

@@ -2,12 +2,13 @@
 
 `trace_paths` follows a fixed sequence of typed edges from a known node. The
 [evidence reader](../scripts/trace_evidence.py) combines graph queries and local
-document analysis to answer five questions.
+document analysis to answer six questions.
 
 * Which test observations link to a requirement, and where did those results come from?
 * Which I-PDUs and groups reference a signal in each ECUC configuration?
 * [Which checks does the requirement text suggest?](#discover-candidate-checks)
 * [Where do the requirement, code, tests and runs disagree?](#look-for-contradictions)
+* [Do recorded events satisfy ordering, timing and state rules?](temporal.md)
 * [Which individual checks are still open?](#review-individual-obligations)
 
 ## Discover candidate checks
