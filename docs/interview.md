@@ -20,6 +20,11 @@ first row, three designs were eliminated, three were certified again and
 three new designs appeared. In the last row, all six initial designs
 were eliminated. The answers in this guide are experiments.
 
+To compare the six starting designs **and** all their compatible cutoff
+values, take a [joint interview](joint.md) from round one. It holds the
+set of structures fixed as you answer. Continue here if you want Grap
+to search for new structures after each answer.
+
 ## Start, pause and resume
 
 [Build the Python extension](instrumentation.md#build-the-python-extension)

@@ -101,6 +101,11 @@ The same timer logic admits 90 integer cutoffs. A sample 55 µs after arming
 splits them 45 to 45. Grap can identify any one of them in at most seven
 binary answers and show when an excluded delay makes that impossible.
 
+**Infer structure and timing together** with a [joint interview](docs/joint.md).
+One sample after disarming can rule out a state update and narrow two
+deadlines. Grap distinguishes all 539 programs in the sparse timer example
+in nine or ten answers, then finds a smallest set of answers to keep.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

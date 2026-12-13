@@ -92,6 +92,8 @@ def _links(row):
     for plan in row["designs"]:
         values = {e: o["cutoff"] for e, o in plan["outputs"].items() if "cutoff" in o}
         summary = ", ".join(f"{e} {v} µs" for e, v in values.items())
+        if row["context"]["mode"] == "joint":
+            summary = f'#{plan["structure"]} · {summary or plan["family"]}'
         yield (f'<div class="links"><strong>{escape(summary)}</strong>'
                f'<a href="{base}{plan["certificate"]}">Certificate</a>'
                f'<a href="{base}{plan["suite"]["report"]}">Suite</a>'

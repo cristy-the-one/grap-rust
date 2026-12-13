@@ -1,0 +1,139 @@
+"""Offline review of a joint interview. Ranks name structures in the source round."""
+
+from html import escape
+
+from .deadline_review import _links, interval
+from .interview_review import _CSS, exclusion, label, word
+from .review import _STYLE
+
+
+_JOINT = """
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid #e0e8eb;vertical-align:top}
+thead{background:#edf4f6}td.keep{color:#106d5c;background:#f1faf6}td.drop{color:#935038}
+td small,th small{display:block;color:#546a75;font-weight:400}
+.choices>div{border-top:4px solid #14836e}.choices>div:nth-child(even){border-color:#416e91}
+.choices code{display:inline-block}p.sub{color:#516573}.choices p{margin:4px 0}
+.info{border-left:4px solid #416e91}.info strong{color:#124f70}
+"""
+
+
+def description(family):
+    timing = ", ".join(f"{e} {interval(pair)} µs" for e, pair in family["ranges"].items())
+    return f'#{family["rank"]}  {timing or "fixed outputs"}'
+
+
+def outlook(row):
+    policy = row.get("policy", {})
+    if not policy:
+        return ""
+    if policy["state"] == "limited":
+        return policy["reason"]
+    if policy["state"] == "partial":
+        return f'The current question tree leaves {policy["unresolved"]} possibilities unresolved.'
+    n = policy["worst_case"]
+    result = f'The model needs at most {n} more {"answer" if n == 1 else "answers"}.'
+    if policy["optimal"]:
+        result += " No strategy can guarantee fewer for this set."
+    return result
+
+
+def _prompt(row):
+    q = row["question"]
+    yield '<section><h3>From startup</h3><ol class="steps">'
+    for step in [*q["history"], q]:
+        yield (f'<li>{step["us"]} µs · +{step["after_us"]} µs<code>{escape(step["event"])}</code>'
+               f'Output {step.get("expect", "?")}</li>')
+    yield '</ol><div class="choices">'
+    for item in q["choices"]:
+        count = len(item["structures"])
+        yield (f'<div><strong>{escape(label(item))}</strong>'
+               f'<p>{item["remaining"]} remaining · {count} {"structure" if count == 1 else "structures"}</p>'
+               f'<code>--answer {row["key"]}={item["value"]}</code></div>')
+    yield ('</div><p>Enter an output in the terminal to accept this history, including the earlier results. '
+           'Any other signed 32-bit value rules out the current set.</p>'
+           f'<p class="sub"><code>--answer {row["key"]}=exclude</code> · {escape(exclusion(q))}</p></section>')
+
+
+def _table(row):
+    choices = row.get("question", {}).get("choices", [])
+    plans = {p["structure"]: p for p in row["designs"]}
+    yield ('<h2>Which structures survive?</h2><section><div class="scroll"><table><thead>'
+           '<tr><th>Structure</th><th>Current cutoffs</th>')
+    for item in choices:
+        yield f'<th>After {escape(label(item))}</th>'
+    yield '</tr></thead><tbody>'
+    for f in row["structures"]:
+        rank = f["rank"]
+        plan = plans[rank]
+        actions = ", ".join(f"{e} {a}" for e, a in plan["actions"].items() if a != "keep")
+        yield (f'<tr><th>#{rank} · {escape(plan["family"])}'
+               f'<small>{escape(actions or "No state changes")}</small></th>')
+        for item in [row, *choices]:
+            entry = next((t for t in item["structures"] if t["rank"] == rank), None)
+            if entry is None:
+                yield '<td class="drop">Eliminated</td>'
+            else:
+                timing = ", ".join(f"{e} {interval(v)} µs" for e, v in entry["ranges"].items())
+                style = "keep" if item is not row else ""
+                n = entry["remaining"]
+                yield (f'<td class="{style}">{escape(timing or "Fixed")}'
+                       f'<small>{n} {"program" if n == 1 else "programs"}</small></td>')
+        yield '</tr>'
+    yield ('</tbody></table></div><p class="sub">Each program combines one structure and one assignment of '
+           'integer cutoffs. Ranks come from the source round. Only the endpoint programs are built here.</p>'
+           '</section>')
+
+
+def _history(rows):
+    yield '<h2>Decisions</h2>'
+    for before, after in reversed(list(zip(rows, rows[1:]))):
+        q, answer = before["question"], after["decision"]
+        changed = {f["rank"] for f in before["structures"]} - {f["rank"] for f in after["structures"]}
+        dropped = ", ".join(f"#{i}" for i in sorted(changed))
+        yield (f'<div class="case"><a href="../{before["folder"]}/index.html">Question {before["number"]}</a>'
+               f' · <code>{escape(word(q))}</code> · {answer["value"]}<p>'
+               f'{before["remaining"]} → <strong>{after["remaining"]}</strong>'
+               f'{" · Eliminated " + dropped if dropped else ""}</p>')
+        if answer["why"]:
+            yield f'<p>{escape(answer["why"])}</p>'
+        yield '</div>'
+
+
+def render_joint(previous, row):
+    ctx = row["context"]
+    titles = dict(asking="What should the final event return?", resolved="One program remains",
+                  unresolved="Several programs still agree", conflict="No program fits the answer",
+                  capacity="Suite limit reached")
+    parts = ['<!doctype html><html lang="en"><meta charset="utf-8">',
+             '<meta name="viewport" content="width=device-width,initial-scale=1">',
+             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">',
+             f'<title>Grap · Joint interview</title><style>{_STYLE}{_CSS}{_JOINT}</style><main><header>',
+             f'<div class="kicker">Grap · Structure and timing · Round {row["number"]}</div>',
+             f'<h1>{titles[row["state"]]}</h1><div class="mono">{escape(row["function"])} · '
+             f'Source round {ctx["origin"]} · {row["remaining"]} remaining</div></header>']
+    if "question" in row:
+        parts.extend(_prompt(row))
+        parts.append(f'<section class="info"><strong>{escape(outlook(row))}</strong>')
+        if row["policy"]["state"] != "limited":
+            parts.append('<p>This assumes one of the predicted answers each time and successful verification. '
+                         'Exclusions trigger a new search. '
+                         '<a href="check/policy.json">Explore the modeled decision tree</a></p>')
+        parts.append('</section>')
+    else:
+        parts.append(f'<section>{escape(row["reason"])}</section>')
+    if row["structures"]:
+        parts.extend(_table(row))
+    if "basis" in row:
+        numbers = ", ".join(map(str, row["basis"]["answers"]))
+        parts.append(f'<section><h3>Smallest sufficient answer set · {numbers}</h3>'
+                     '<p>These answers isolate the same program among the starting candidates. '
+                     'Keep the full history for other implementations.</p><div class="links">'
+                     '<a href="check/basis/laws.json">Compact laws</a>'
+                     '<a href="check/basis/evidence/design-1/certificate.json">Certificate</a>'
+                     '<a href="check/basis/evidence/design-1/verification/report.json">Suite</a></div></section>')
+    if previous:
+        parts.extend(_history([*previous, row]))
+    parts.extend(_links(row))
+    parts.append('<footer>Each time is in microseconds. The source interview is unchanged.</footer></main></html>')
+    return "".join(parts)

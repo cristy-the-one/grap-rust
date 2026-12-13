@@ -19,6 +19,8 @@ from grap_mcp.evidence.induction_probes import boundaries  # noqa: E402
 from grap_mcp.evidence.induction_review import describe  # noqa: E402
 from grap_mcp.evidence.interview import decision_for, open_session  # noqa: E402
 from grap_mcp.evidence.interview_review import exclusion, label, ranks, word  # noqa: E402
+from grap_mcp.evidence.joint import open_joint  # noqa: E402
+from grap_mcp.evidence.joint_review import description, outlook as joint_outlook  # noqa: E402
 
 
 def _designs(row):
@@ -37,10 +39,19 @@ def _designs(row):
 
 def _timing(row):
     ctx = row["context"]
+    if ctx["mode"] == "joint":
+        print(f'  Source round {ctx["origin"]}   Structures {len(row["structures"])}   Programs {row["remaining"]}')
+        for family in row["structures"]:
+            print(f'    {description(family)}')
+        if forecast := joint_outlook(row):
+            print(f'  {forecast}')
+        if "basis" in row:
+            print(f'  Smallest sufficient answer set for the starting programs  {row["basis"]["answers"]}')
+        return
     print(f'  Source round {ctx["origin"]}   Design #{ctx["design"]}   {overview(row)}')
     print(f'  Compatible cutoff assignments in this model  {row["remaining"]}')
-    if outlook(row):
-        print(f'  {outlook(row)}')
+    if forecast := outlook(row):
+        print(f'  {forecast}')
     if "boundaries" in row:
         print(f'  Boundary answers  {row["boundaries"]["answers"]}')
 
@@ -48,8 +59,8 @@ def _timing(row):
 def _show(session):
     row = session.current
     print(f'\nRound {row["number"]}  {row["function"]}  {row["state"]}')
-    timing = row["context"].get("mode") == "deadlines"
-    if timing:
+    mode = row["context"].get("mode")
+    if mode:
         _timing(row)
     else:
         _designs(row)
@@ -62,16 +73,22 @@ def _show(session):
     if q["history"]:
         prefix = ", ".join(f'{r["event"]}={r["expect"]}' for r in q["history"])
         print(f'  Entering an output also accepts the earlier results  {prefix}')
-    if timing:
+    if mode == "deadlines":
         print(f'  Clock reference {q["stored_us"]} us   Elapsed {q["age_us"]} us')
     print(f'  What should {q["event"]} return after {q["after_us"]} us?')
     for choice in q["choices"]:
-        suffix = (f'   cutoff {interval(choice["range_us"])} us   {choice["remaining"]} remaining'
-                  if timing else "")
+        suffix = ""
+        if mode == "deadlines":
+            suffix = f'   cutoff {interval(choice["range_us"])} us   {choice["remaining"]} remaining'
+        if mode == "joint":
+            surviving = ranks([s["rank"] for s in choice["structures"]])
+            suffix = f'   {choice["remaining"]} remaining across {surviving}'
         print(f'    {label(choice)}{suffix}')
     print(f'    exclude  {exclusion(q)}')
-    unit = "cutoff assignments" if timing else "current designs"
-    print(f'  Any signed 32-bit output is allowed. At most {q["worst_case"]} {unit} fit one value.')
+    unit = {"deadlines": "cutoff assignment", "joint": "program"}.get(mode, "current design")
+    count = q["worst_case"]
+    bound = f"Each predicted output leaves one {unit}." if count == 1 else f"At most {count} {unit}s fit one value."
+    print(f'  Any signed 32-bit output is allowed. {bound}')
     print(f'  To answer once, add --run --answer {row["key"]}=VALUE')
 
 
@@ -120,8 +137,10 @@ def main(argv=None):
                       help="challenge general rules from saved answers in a new directory")
     parser.add_argument("--deadlines", type=Path, metavar="OUT",
                         help="continue a certified design in a separate deadline interview")
+    parser.add_argument("--joint", type=Path, metavar="OUT",
+                        help="combine all certified structures and their timings in a separate interview")
     parser.add_argument("--design", type=int, help="certified rank in the source round for --deadlines")
-    parser.add_argument("--round", type=int, help="source round for --induce or --deadlines")
+    parser.add_argument("--round", type=int, help="source round for --induce, --deadlines or --joint")
     parser.add_argument("--why", default="", help="record a reason for --answer")
     parser.add_argument("--json", action="store_true", help="print the current round as JSON")
     parser.add_argument("--depth", type=int, default=4, help="events per question (1-5)")
@@ -137,8 +156,10 @@ def main(argv=None):
         parser.error("building a round requires --run")
     if args.why and not args.answer:
         parser.error("--why needs --answer")
-    if args.round is not None and not (args.induce or args.deadlines):
-        parser.error("--round needs --induce or --deadlines")
+    if args.round is not None and not (args.induce or args.deadlines or args.joint):
+        parser.error("--round needs --induce, --deadlines or --joint")
+    if args.joint and (args.induce or args.deadlines):
+        parser.error("--joint cannot be combined with --induce or --deadlines")
     if args.induce and args.deadlines:
         parser.error("choose either --induce or --deadlines")
     if args.design is not None and not args.deadlines:
@@ -148,8 +169,11 @@ def main(argv=None):
                                law=args.law, limit=args.limit, depth=args.depth, proof_limit=args.proof_limit)
         if args.induce:
             return _induce(session, args)
-        if args.deadlines:
-            session = open_deadlines(session, args.deadlines, number=args.round, rank=args.design)
+        if args.deadlines or args.joint:
+            if args.joint:
+                session = open_joint(session, args.joint, number=args.round)
+            else:
+                session = open_deadlines(session, args.deadlines, number=args.round, rank=args.design)
             if not session.current and not args.run:
                 preview = session.preview()
                 if args.json:

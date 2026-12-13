@@ -6,6 +6,10 @@ controller even when many timings fit the evidence. In the
 last activity timestamp and clearing it on disarm works with **90**
 different warning cutoffs, from 11 through 100 µs.
 
+If the state updates are also undecided, start a [joint interview](joint.md)
+from an earlier round. It can ask which events should start or clear
+the clock while measuring the warning cutoff.
+
 Grap asks what a sample should return **55 µs after arming**. This
 means `arm@1 → sample@56` on the absolute clock.
 
