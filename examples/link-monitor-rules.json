@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "project": "Heartbeat",
+  "checks": [
+    {
+      "id": "missing-heartbeat",
+      "requirement": "REQ-42",
+      "kind": "silence",
+      "claim": "While armed, warn after 300 ms without a heartbeat. After disarm, the warning must stay off until rearmed.",
+      "limit_us": 300000,
+      "after_disarm": "off"
+    }
+  ]
+}

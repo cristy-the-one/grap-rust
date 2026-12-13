@@ -20,7 +20,7 @@ def _markers(lines, start):
                 yield match[1], match[2], i + 1
 
 
-def locate(raw):
+def locate(raw, *, mutations=False):
     import pygrap
 
     if not hasattr(pygrap, "probe_sites"):
@@ -31,7 +31,13 @@ def locate(raw):
     if "__grap_" in text:
         raise ValueError("source already contains reserved __grap_ names")
     lines = text.split("\n")
-    sites = pygrap.probe_sites(text)
+    if mutations:
+        try:
+            sites = pygrap.probe_sites(text, mutations=True)
+        except TypeError as exc:
+            raise ValueError("rebuild pygrap from this checkout for mutation testing") from exc
+    else:
+        sites = pygrap.probe_sites(text)
     for site in sites:
         direct = list(dict.fromkeys(marker for line in (site["start_line"], site["attr_line"], site["line"])
                                     for marker in _markers(lines, line)))
@@ -120,13 +126,14 @@ def _match(check, sites, path):
     return selected
 
 
-def _metadata(plan, streams):
+def _metadata(plan, streams, track_reach):
     # JSON inside ASCII Rust string literals. Never insert profile text as code.
     header = json.dumps(dict(version=1, project=plan["project"], revision=plan["revision"]))[:-1]
     header += ',"streams":['
     modes = {"Instant": "Host", "now_us": "Logical", "worker sequence": "Causal"}
     literals = [f"({json.dumps(json.dumps(key))}, Mode::{modes[clock]})" for key, clock in streams]
     return (f"const HEADER: &str = {json.dumps(header)};\n"
+            f"    const TRACK_REACH: bool = {str(track_reach).lower()};\n"
             f"    const CHECKS: &[(&str, Mode)] = &[{', '.join(literals)}];")
 
 
@@ -172,7 +179,7 @@ def _wrap_queue(inserts, queue, index):
             inserts[end] = ")" + inserts[end]
 
 
-def instrument_rust(plan, raw, path, template, *, sites=None, driver=""):
+def instrument_rust(plan, raw, path, template, *, sites=None, driver="", reach=None):
     if sites is None:
         sites = locate(raw)
     mains = [s for s in sites if s["name"] == "main" and s["owner"] is None]
@@ -196,6 +203,13 @@ def instrument_rust(plan, raw, path, template, *, sites=None, driver=""):
         streams.append((check["id"], check["clock"]))
     if not streams:
         return {}
+    if reach is not None:
+        # Inside any queue/result wrappers, exactly where the edited expression executes.
+        start, end = reach
+        if not 0 <= start < end <= len(raw):
+            raise ValueError("invalid mutation expression range")
+        inserts[start] += "{ crate::__grap_capture::reach(); "
+        inserts[end] = " }" + inserts[end]
     entry = edits[mains[0]["entry"], mains[0]["exit"], False]
     entry.insert(0, "let __grap_guard = crate::__grap_capture::begin();")
     if driver:
@@ -211,6 +225,6 @@ def instrument_rust(plan, raw, path, template, *, sites=None, driver=""):
     for offset, insertion in sorted(inserts.items()):
         parts.extend((raw[last:offset], insertion.encode()))
         last = offset
-    runtime = template.replace("// GRAP_METADATA", _metadata(plan, streams))
+    runtime = template.replace("// GRAP_METADATA", _metadata(plan, streams, reach is not None))
     parts.extend((raw[last:], b"\n", runtime.encode()))
     return {"instrumented.rs": b"".join(parts)}

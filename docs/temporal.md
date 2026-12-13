@@ -28,6 +28,14 @@ warning that turns on at the inclusive threshold. Arming starts a new timer,
 each heartbeat restarts it, and disarming ends the observation window. These
 are explicit example assumptions. A latched warning needs a different rule.
 
+The [link monitor profile](../examples/link-monitor-rules.json) adds an optional
+`"after_disarm": "off"` condition to `silence`. It checks every warning sample
+from disarm until the next arm, including the final disarmed period. At least
+one disarm is required, with a warning sample in each such period. Missing
+samples yield `not_exercised` unless a violation takes precedence. The condition
+does not apply before the first arm. The [mutation walkthrough](mutation-testing.md)
+shows which defect this extra condition exposes.
+
 The [synthetic capture](../examples/heartbeat-events.json) contains three
 independent trials. In the first, the last heartbeat arrives at 200 ms. The
 warning is off at 499 ms and on at 500 ms. The next trial reports a warning

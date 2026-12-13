@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from hashlib import sha256
 from itertools import islice
 import json
@@ -35,7 +36,7 @@ def _signature(kind, witness):
     # Avoid volatile timestamps and worker IDs when comparing independent executions.
     parts = [kind, witness.get("phase")]
     events = witness["events"]
-    if kind == "silence":
+    if kind == "silence" and witness.get("phase") != "disarmed":
         parts.append(witness["elapsed_us"] - witness["bound_us"])
     elif kind == "fifo":
         parts.extend((e["event"], e["item"]) for e in events if e["event"] in ("put", "take"))
@@ -151,14 +152,9 @@ class Experiment:
         sites = locate(raw)
         self.space = Silence(rules["checks"][drive], sites, previous) if drive else Switches(sites)
         self.targets = _targets(self.suite["tests"], self.space, rules["checks"]) if regress else {}
-        # Always bind a fresh execution. An earlier observation only steers selection.
-        self.plan = probe_plan(review_temporal(rules, local_revision=self.revision))
-        outputs = instrument_rust(self.plan, raw, source.name, (templates / "probe_runtime.rs").read_text("utf-8"),
-                                  sites=sites, driver=self.space.driver)
-        errors = [f'{c["id"]} {issue}' for c in self.plan["checks"] for issue in c["issues"]]
-        if errors or not outputs:
-            raise ValueError("cannot instrument selected checks. " + " ".join(errors))
-        self.program = outputs["instrumented.rs"]
+        template = (templates / "probe_runtime.rs").read_text("utf-8")
+        self.binary = RustProgram(source.name, raw, sites, rules, template, self.space)
+        self.plan, self.program = self.binary.plan, self.binary.program
 
     def describe(self, budget):
         if self.suite:
@@ -184,7 +180,36 @@ class Experiment:
         return None
 
     def execute(self, out, budget, timeout):
+        with self.binary.runner(out, timeout, self.targets) as execute:
+            prior_states = (self.prior or {}).get("states", {})
+            focus = {k for k, v in prior_states.items() if v != "observed"}
+            search = Search(self.space, execute, budget, focus)
+            result = search.regress(self.suite["tests"]) if self.suite else search.explore()
+            if isinstance(self.space, Silence):
+                result["coverage"] = self.space.coverage(result["trials"])
+            return result
+
+
+class RustProgram:
+    """Bind the same instrumentation and replay contract to each source revision."""
+
+    def __init__(self, name, raw, sites, rules, template, space=None, *, reach=None):
+        self.revision = _digest(raw)
+        self.rules = rules
+        self.space = space
+        self.track_reach = reach is not None
+        self.plan = probe_plan(review_temporal(rules, local_revision=self.revision))
+        outputs = instrument_rust(self.plan, raw, name, template, sites=sites,
+                                  driver=space.driver if space else "", reach=reach)
+        errors = [f'{c["id"]} {issue}' for c in self.plan["checks"] for issue in c["issues"]]
+        if errors or not outputs:
+            raise ValueError("cannot instrument selected checks. " + " ".join(errors))
+        self.program = outputs["instrumented.rs"]
+
+    @contextmanager
+    def runner(self, out, timeout, targets=None):
         """Compile once in a temporary directory. Each input gets a fresh process and trace."""
+        targets = targets or {}
         with TemporaryDirectory() as temp:
             root = Path(temp)
             source, exe = root / "instrumented.rs", root / "trial.exe"
@@ -208,6 +233,14 @@ class Experiment:
                         raise ValueError(f"program exited with status {result.returncode}")
                     if not capture.is_file() or capture.is_symlink():
                         raise ValueError("no regular capture file")
+                    if self.track_reach:
+                        hit = capture.with_suffix(".hit")
+                        if not hit.is_file() or hit.is_symlink() or hit.stat().st_size != 1:
+                            raise ValueError("missing mutation marker")
+                        marker = hit.read_bytes()
+                        if marker not in (b"\x00", b"\x01"):
+                            raise ValueError("invalid mutation marker")
+                        trial["reached"] = marker == b"\x01"
                     dest = out / (name + ".json")
                     with dest.open("xb") as file:
                         file.write(capture.read_bytes())
@@ -215,9 +248,9 @@ class Experiment:
                     recorded = {s["check"]: s["events"] for s in streams}
                     if len(recorded) != len(streams) or set(recorded) != set(self.rules["checks"]):
                         raise ValueError("need exactly one stream per selected check")
-                    checks = {k: _assessment(c, recorded[k], self.targets.get((args, k)))
+                    checks = {k: _assessment(c, recorded[k], targets.get((args, k)))
                               for k, c in _checks(report).items()}
-                    if isinstance(self.space, Silence):
+                    if args and isinstance(self.space, Silence):
                         trial["samples"] = self.space.check_capture(args, streams)
                 except (ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
                     error = "program timed out" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
@@ -226,10 +259,4 @@ class Experiment:
                     file.write("\n".join(render_temporal(report)))
                 return dict(trial, checks=checks, capture=dest.name, sha256=report["event_source"]["sha256"])
 
-            prior_states = (self.prior or {}).get("states", {})
-            focus = {k for k, v in prior_states.items() if v != "observed"}
-            search = Search(self.space, execute, budget, focus)
-            result = search.regress(self.suite["tests"]) if self.suite else search.explore()
-            if isinstance(self.space, Silence):
-                result["coverage"] = self.space.coverage(result["trials"])
-            return result
+            yield execute

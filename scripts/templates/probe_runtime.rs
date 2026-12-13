@@ -40,6 +40,13 @@ mod __grap_capture {
     static SESSION: OnceLock<Session> = OnceLock::new();
     pub struct Guard(std::ffi::OsString);
 
+    static REACHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    #[allow(dead_code)]
+    pub fn reach() {
+        REACHED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn begin() -> Guard {
         let path = std::env::var_os("GRAP_TRACE").expect("Set GRAP_TRACE to a new file");
         let session = Session {
@@ -156,6 +163,17 @@ mod __grap_capture {
             use std::io::Write;
             if std::thread::panicking() {
                 return;
+            }
+            if TRACK_REACH {
+                let path = std::path::Path::new(&self.0).with_extension("hit");
+                let hit = REACHED.load(std::sync::atomic::Ordering::Relaxed);
+                std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(path)
+                    .expect("mutation probe needs a new path")
+                    .write_all(&[u8::from(hit)])
+                    .unwrap();
             }
             let session = SESSION.get().unwrap();
             let end = session.start.elapsed().as_micros();

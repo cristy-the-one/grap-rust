@@ -32,6 +32,11 @@ The watchdog passes its smoke test. Grap tries new heartbeat histories, finds
 an early warning after rearming and reduces the failure to six calls. Replay
 those calls against a corrected controller with `--regress`.
 
+**Measure which defects your tests catch** with [mutation testing](docs/mutation-testing.md).
+The link monitor's smoke test detects three of six source changes. Generated
+histories catch two more. Compare the remaining warning change with an explicit
+post-disarm rule, then save the two histories that detect all six changes.
+
 The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
 including ranking changes and the limits of sharded text scoring.
 

@@ -1,5 +1,6 @@
 //! Byte offsets for additive edits to a Rust binary. No type resolution,
 //! macro expansion, building or execution of the inspected file.
+mod mutations;
 mod queue;
 
 use pyo3::exceptions::PyValueError;
@@ -136,6 +137,7 @@ struct Scope {
     owner: Option<String>,
     line: Option<usize>,
     plain: bool,
+    mutations: bool,
 }
 
 impl Scope {
@@ -207,6 +209,9 @@ impl Scope {
         row.set_item("result", result)?;
         row.set_item("may_escape", escape.0)?;
         row.set_item("queues", queue::candidates(py, block)?)?;
+        if self.mutations && supported && (self.owner.is_some() || sig.ident != "main") {
+            row.set_item("mutations", mutations::candidates(py, block)?)?;
+        }
         row.set_item("entry", block.brace_token.span.open().byte_range().end)?;
         row.set_item("exit", block.brace_token.span.close().byte_range().start)?;
         sites.append(row)
@@ -214,8 +219,12 @@ impl Scope {
 }
 
 /// Locate top-level functions and inherent methods in UTF-8 source.
-#[pyfunction]
-pub fn probe_sites<'py>(py: Python<'py>, source: &str) -> PyResult<Bound<'py, PyList>> {
+#[pyfunction(signature = (source, *, mutations = false))]
+pub fn probe_sites<'py>(
+    py: Python<'py>,
+    source: &str,
+    mutations: bool,
+) -> PyResult<Bound<'py, PyList>> {
     // parse_file strips shebangs and BOMs, invalidating byte positions.
     let file =
         syn::parse_str::<syn::File>(source).map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -229,6 +238,7 @@ pub fn probe_sites<'py>(py: Python<'py>, source: &str) -> PyResult<Bound<'py, Py
         owner: None,
         line: None,
         plain: supported,
+        mutations,
     };
     for item in &file.items {
         match item {
@@ -242,6 +252,7 @@ pub fn probe_sites<'py>(py: Python<'py>, source: &str) -> PyResult<Bound<'py, Py
                 let scope = Scope {
                     owner: ty.path.segments.last().map(|s| s.ident.to_string()),
                     line: Some(i.span().start().line),
+                    mutations,
                     plain: supported
                         && plain(&i.attrs)
                         && i.generics.params.is_empty()

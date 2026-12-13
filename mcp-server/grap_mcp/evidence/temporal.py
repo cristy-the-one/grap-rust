@@ -101,21 +101,37 @@ def _timing(events, end, rule):
             yield _sample("inconclusive", f"{k} was still pending at {end} µs.", start, end_us=end)
 
 
-def _silence(events, threshold):
+def _silence(events, threshold, after_disarm=None):
     """Compare sampled warning state to time since arming or the last pulse."""
     origin = None
+    stopped = None
+    sampled_stop = False
+    stops = 0
     seen = set()
     for e in events:
         action = e["event"]
         if action == "arm":
             if origin is not None:
                 raise ValueError("already armed")
+            if stopped and not sampled_stop:
+                yield _sample("not_exercised", "Need a warning sample between disarm and rearm.",
+                              stopped, e, phase="disarmed")
+            stopped = None
             origin = e
         elif action == "disarm":
             if origin is None:
                 raise ValueError("not armed")
             origin = None
+            if after_disarm == "off":
+                stopped, sampled_stop = e, False
+                stops += 1
         elif origin is None:
+            if stopped and action == "warning":
+                sampled_stop = True
+                active = e["active"]
+                yield _sample("violated" if active else "observed",
+                              f"After disarm, expected warning off, observed {'on' if active else 'off'}.",
+                              stopped, e, expected=False, phase="disarmed")
             continue
         elif action == "heartbeat":
             origin = e
@@ -131,6 +147,8 @@ def _silence(events, threshold):
                           phase="timeout" if expected else "before")
     if len(seen) < 2:
         yield _sample("not_exercised", "Need warning samples on both sides of the timeout while armed.")
+    if after_disarm == "off" and (not stops or stopped and not sampled_stop):
+        yield _sample("not_exercised", "Need a disarm followed by a warning sample.", phase="disarmed")
 
 
 def _progress(events):
@@ -298,7 +316,7 @@ def replay(rule, stream):
     if kind in ("sleep", "deadline"):
         samples = _timing(events, stream["end_us"], rule)
     elif kind == "silence":
-        samples = _silence(events, rule["limit_us"])
+        samples = _silence(events, rule["limit_us"], rule.get("after_disarm"))
     elif kind in ("ownership", "after_yield"):
         samples = _ownership(events, kind == "after_yield")
     else:

@@ -50,6 +50,8 @@ def _check(rule):
                 advice=_ADVICE[item["kind"]])
     if item.get("ordering") == "causal":
         item["advice"] += " Record worker-local sequences and one unique token per handoff."
+    if item.get("after_disarm") == "off":
+        item["advice"] += " Sample the warning after every disarm, before arming again."
     if "reason" in item:  # Missing or changed requirement text.
         item["action"] = "blocked"
         item["issues"].append(item["reason"])

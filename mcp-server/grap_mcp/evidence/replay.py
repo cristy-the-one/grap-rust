@@ -61,6 +61,10 @@ def load_rules(path, *, archive):
             fields += " limit_us"
             if not unsigned(check.get("limit_us")) or check["kind"] == "silence" and not check["limit_us"]:
                 raise ValueError("expected an unsigned integer limit_us, positive for a silence timeout")
+        if check["kind"] == "silence" and "after_disarm" in check:
+            fields += " after_disarm"
+            if check["after_disarm"] != "off":
+                raise ValueError("after_disarm must be 'off' or omitted")
         _fields(check, fields)
         key = _text(check["id"])
         _text(check["requirement"])

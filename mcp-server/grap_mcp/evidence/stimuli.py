@@ -104,7 +104,9 @@ class Silence:
         self.check = rule["id"]
         self.driver = _driver(rule, sites)
         self.limit = rule["limit_us"]
-        if not unsigned(self.limit + 7):
+        self.after_disarm = rule.get("after_disarm") == "off"
+        # Largest timestamp in the two-period, four-pulse history.
+        if not unsigned(self.limit + (10 if self.after_disarm else 7)):
             raise ValueError("limit leaves no room for all generated sample times")
         self.histories = [path for n in (1, 2) for path in product(range(3), repeat=n)]
         self.covered = set()
@@ -123,13 +125,16 @@ class Silence:
         actions = ["arm"]
         for i, count in enumerate(path):
             if i:
-                actions.extend(("disarm", "arm"))
+                actions.extend(("disarm", "warning", "arm") if self.after_disarm else ("disarm", "arm"))
             actions.extend(["heartbeat"] * count)
         args = [f"{name}@{us}" for us, name in enumerate(actions)]
         due = len(actions) - 1 + self.limit
         args.extend(f"warning@{t}" for t in (due - 1, due))
         if tail:
             args.append(f"warning@{due + 1}")
+        if self.after_disarm:
+            stop = due + (2 if tail else 1)
+            args.extend((f"disarm@{stop}", f"warning@{stop + 1}"))
         return tuple(args)
 
     def candidates(self):

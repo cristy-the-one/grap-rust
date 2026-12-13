@@ -87,6 +87,12 @@ timeout, measured from the latest arm or heartbeat. This gives 12 histories
 and 36 boundary points. Reduction tries removing a period, a heartbeat or
 the final sample, recomputing timestamps each time.
 
+With the optional [post-disarm rule](temporal.md#start-with-the-300-ms-heartbeat),
+the driver also samples the warning after each disarm and ends each history
+with a disarm and a final warning sample. The boundary table counts only
+armed samples. [Mutation testing](mutation-testing.md) can select a smaller
+set of histories that retains detection of the tested edits.
+
 ## Retest a correction
 
 Save `regressions.json` together with the original profile. To try the saved
