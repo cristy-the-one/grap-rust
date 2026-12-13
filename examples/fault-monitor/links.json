@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "project": "fault_monitor",
+  "requirements": [
+    {
+      "id": "DIAG",
+      "claim": "Qualify persistent failures and clear only after sustained recovery. Inhibition cancels pending changes while preserving the reported state.",
+      "functions": ["src/lib.rs::Monitor::step"],
+      "tests": []
+    }
+  ]
+}

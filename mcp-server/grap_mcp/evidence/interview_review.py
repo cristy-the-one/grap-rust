@@ -64,11 +64,41 @@ def guard_line(item):
             f'{timed.describe_guard(guard)} · {result}')
 
 
+def guard_lines(entries):
+    """Group identical state changes at each step. Preserve the full trace in JSON."""
+    if len({item["event"] for item in entries}) < 2:
+        yield from map(guard_line, entries)
+        return
+    groups = {}
+    for item in sorted(entries, key=lambda x: x["step"]):
+        guard = item["guard"]
+        key = (item["step"], item["taken"], tuple(item["before"]), tuple(item["after"]),
+               guard["kind"], guard.get("clock"), guard.get("op"))
+        groups.setdefault(key, []).append(item)
+    for group in groups.values():
+        item = group[0]
+        before, after = item["before"], item["after"]
+        condition = timed.describe_guard(item["guard"])
+        if item["guard"]["kind"] == "age":
+            slot = item["guard"]["clock"] + 1
+            stamp = before[slot]
+            age = "empty" if stamp is None else f'age {item["us"] - stamp} µs'
+            condition = f"clock {slot} {age}"
+        changes = ["update enabled" if item["taken"] else "update skipped"]
+        if before[0] != after[0]:
+            changes.append(f"mode {int(before[0])} → {int(after[0])}")
+        for i in (1, 2):
+            if before[i] != after[i]:
+                change = "cleared" if after[i] is None else f"stamped at {after[i]} µs"
+                changes.append(f"clock {i} {change}")
+        yield " · ".join([f'{item["event"]}@{item["us"]}', condition, *changes, ranks(g["rank"] for g in group)])
+
+
 def guard_review(q):
     if entries := q.get("guard_trace"):
         yield '<details open><summary>Conditional updates predicted by the models</summary><div>'
-        for entry in entries:
-            yield f'<p>{escape(guard_line(entry))}</p>'
+        for line in guard_lines(entries):
+            yield f'<p>{escape(line)}</p>'
         yield '</div></details>'
 
 

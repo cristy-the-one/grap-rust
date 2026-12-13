@@ -8,10 +8,21 @@ from .challenge_review import render_challenge
 from .impact_campaign import save
 
 
-def can_expand(row):
+def expansion(row):
+    """Widen only a completed, unsuccessful search over consistent requirements."""
     recovery = row.get("recovery", {})
-    return row["state"] == "model_gap" or (
-        row["state"] == "no_design" and recovery.get("expanded", False) and not recovery.get("guarded"))
+    if row["state"] == "model_gap":
+        return "timed"
+    if row["state"] == "no_design" and recovery.get("expanded") and not recovery.get("composed"):
+        return "composed" if recovery.get("guarded") else "guarded"
+    return None
+
+
+def grammar(program):
+    if program["family"] != "timed":
+        return "scalar"
+    count = sum(1 for _ in timed.guards(program))
+    return "timed" if count == 0 else "guarded" if count == 1 else "composed"
 
 
 def rejection(rounds):
@@ -26,10 +37,11 @@ def build(session, folder, timeout):
     """Reuse the interview's synthesis, counterexample refinement and paired Rust runs."""
     ctx = session.context
     search = folder / "check/search"
+    stage = session.search_stage
     report = challenge(session.project, session.profile, folder / "laws.json", search, run=True,
                        timeout=timeout, synthesis_limit=ctx["limit"], proof_limit=ctx["proof_limit"],
-                       interview=dict(law=ctx["law"], ask=False), expanded=session.expanded,
-                       guarded=session.guarded)
+                       interview=dict(law=ctx["law"], ask=False), expanded=stage == "timed",
+                       guarded=stage == "guarded", composed=stage == "composed")
     save(search / "challenge.json", report)
     (search / "review.html").write_text(render_challenge(report), encoding="utf-8", newline="")
     return restore(session, folder)
@@ -57,16 +69,19 @@ def restore(session, folder):
     rejected, answer = rejection(session.rounds)
     summary = dict(agreement=agreement, rejected=rejected["remaining"], answer=answer["law"],
                    fits=data.get("fits", 0), tried=len(data["candidates"]), sources=[])
-    expanded, guarded = session.expanded, session.guarded
-    search = "guarded" if guarded else "timed"
-    if expanded:
+    search = session.search_stage
+    if search != "scalar":
         summary["expanded"] = True
         summary["truncated"] = data.get(search, {}).get("truncated", False)
-    if guarded:
+    if search in ("guarded", "composed"):
         summary["guarded"] = True
-    if ((data["state"] != "conflict" and (search in data) != expanded)
-            or any((p["family"] == "timed") != expanded or any(timed.guards(p)) != guarded
-                   for p in data["candidates"])):
+    if search == "composed":
+        summary["composed"] = True
+        summary["sampled"] = data.get(search, {}).get("sampled", False)
+    declared = data.keys() & {"timed", "guarded", "composed"}
+    expected = set() if search == "scalar" else {search}
+    early_conflict = data["state"] == "conflict" and not data["candidates"]
+    if declared != (set() if early_conflict else expected) or any(grammar(p) != search for p in data["candidates"]):
         raise ValueError("the recovery changed the controller grammar")
     if not docs:
         state, reason = table_agreement.explain_failure(agreement, data)

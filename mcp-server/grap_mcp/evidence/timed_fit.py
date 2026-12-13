@@ -67,6 +67,45 @@ def _fit(indices, labels, ages, clock):
     return rule
 
 
+def fit_responses(samples, states, clocks, mode, *, probe=None):
+    """Fit the least segmented response on the clocks available in this program."""
+    outputs = {}
+    for event, observations in samples.items():
+        labels = [v for _, _, v in observations]
+        if len(set(labels)) == 1:
+            outputs[event] = dict(kind="constant", value=labels[0])
+            continue
+        if event == probe:
+            by_mode = {states[p][0]: value for p, _, value in observations}
+            outputs[event] = dict(kind="regions", branches=[
+                dict(clock=timed.START, cuts=[], values=[by_mode[v]]) for v in (False, True)])
+            continue
+        ages = {timed.START: [now for _, now, _ in observations]}
+        for slot in (0, 1):
+            if clocks[slot]:
+                ages[slot] = [None if (stamp := states[p][slot + 1]) is None else now - stamp
+                              for p, now, _ in observations]
+
+        def fit(indices):
+            rules = [_fit(indices, labels, values, slot) for slot, values in ages.items()]
+            return min((r for r in rules if r), key=lambda r: len(r["cuts"]), default=None)
+
+        rule = fit(range(len(labels)))
+        branches = [rule] if rule else []
+        if mode:
+            groups = [[], []]
+            for i, (p, _, _) in enumerate(observations):
+                groups[states[p][0]].append(i)
+            if all(groups):
+                pair = [fit(indices) for indices in groups]
+                if all(pair) and (not rule or sum(len(r["cuts"]) for r in pair) + 1 < len(rule["cuts"])):
+                    branches = pair
+        if not branches:
+            return None
+        outputs[event] = dict(kind="regions", branches=branches)
+    return outputs
+
+
 def _plan(events, constants, switches, fields, assignment):
     used = sorted({r["clock"] for r in assignment.values() if r["clock"] != timed.START})
     outputs = {e: dict(kind="constant", value=v) for e, v in constants.items()}

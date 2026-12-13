@@ -102,7 +102,9 @@ def main(argv=None):
     parser.add_argument("--synthesize", action="store_true",
                         help="infer smaller controllers from the supplied laws and verify them with --run")
     parser.add_argument("--synthesis-limit", type=int,
-                        help="maximum implementations per method (1-8, default 2 or 8 with --adequacy, --timed or --guarded)")
+                        help="maximum implementations per method (1-8, default 2 or 8 with adequacy or timed searches)")
+    parser.add_argument("--composed", action="store_true",
+                        help="include --prove and infer two timed transitions into and out of an observed mode")
     parser.add_argument("--guarded", action="store_true",
                         help="include --prove and infer a conditional update using mode, elapsed time or clock order")
     parser.add_argument("--timed", action="store_true",
@@ -131,6 +133,7 @@ def main(argv=None):
                            generalize=args.generalize, generalize_limit=args.generalize_limit,
                            synthesize=args.synthesize, synthesis_limit=args.synthesis_limit,
                            prove=args.prove, proof_limit=args.proof_limit, expanded=args.timed, guarded=args.guarded,
+                           composed=args.composed,
                            adequacy=args.adequacy, adequacy_depth=args.adequacy_depth)
         save(args.out / "challenge.json", result)
         with (args.out / "review.html").open("x", encoding="utf-8", newline="") as file:
@@ -170,6 +173,12 @@ def main(argv=None):
                 print("    Timed search reached a limit. Additional designs may fit.")
             if data.get("guarded", {}).get("truncated"):
                 print("    Guard search reached a limit. Additional designs may fit.")
+            if info := data.get("composed"):
+                print(f'    Paired transitions  {info["charts"]} mode assignments  {info["splits"]} timing splits')
+                if info["truncated"]:
+                    print("    Composition reached a limit. Additional designs may fit.")
+                if info["sampled"]:
+                    print("    The build shortlist covers only a sample of fitting designs.")
             for plan in data["candidates"]:
                 print(f'    #{plan["rank"]}  {plan["family"]}  {plan["state"]}  {plan.get("reason", "")}'.rstrip())
                 for event, op in plan["actions"].items():
@@ -177,6 +186,8 @@ def main(argv=None):
                         print(f'      {event}  {timed.describe_action(op)}')
                 if pair := plan.get("guard_interval_us"):
                     print(f'      Guard range on training histories  {pair[0]}–{pair[1]} µs')
+                for event, (low, high) in plan.get("guard_intervals_us", {}).items():
+                    print(f'      {event} range on this execution  {low}-{high} µs')
                 if proof := plan.get("proof"):
                     for key, counts in proof["models"].items():
                         print(f'      {key}  {counts["state"]}  {counts["states"]} states  {counts["checks"]} checks')

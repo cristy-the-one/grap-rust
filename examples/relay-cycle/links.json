@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "project": "relay_cycle",
+  "requirements": [
+    {
+      "id": "RELAY",
+      "claim": "Arm the next energizing cycle only while off. Each accepted transition starts the opposite dwell timer. Early or repeated requests leave timing intact.",
+      "functions": ["src/lib.rs::Relay::step"],
+      "tests": []
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "project": "fault_monitor",
+  "laws": [
+    {
+      "id": "monitor",
+      "kind": "state_machine",
+      "requirement": "DIAG",
+      "driver": "library",
+      "initial": "idle",
+      "terminal": ["done"],
+      "depth": 8,
+      "observations": {"0": "clear", "1": "active"},
+      "transitions": [
+        {"from": "idle", "event": "status", "after_us": 0, "to": "done", "expect": 0},
+        {"from": "idle", "event": "qualify", "after_us": 6, "to": "inactive", "expect": 0},
+        {"from": "idle", "event": "fail", "after_us": 1, "to": "pending", "expect": 0},
+        {"from": "pending", "event": "status", "after_us": 6, "to": "done", "expect": 0},
+        {"from": "pending", "event": "qualify", "after_us": 3, "to": "too_early", "expect": 0},
+        {"from": "pending", "event": "qualify", "after_us": 6, "to": "active", "expect": 0},
+        {"from": "too_early", "event": "status", "after_us": 0, "to": "done", "expect": 0},
+        {"from": "too_early", "event": "status", "after_us": 3, "to": "done", "expect": 0},
+        {"from": "too_early", "event": "qualify", "after_us": 3, "to": "active", "expect": 0},
+        {"from": "pending", "event": "pass", "after_us": 2, "to": "cancelled", "expect": 0},
+        {"from": "pending", "event": "inhibit", "after_us": 2, "to": "cancelled", "expect": 0},
+        {"from": "cancelled", "event": "qualify", "after_us": 30, "to": "inactive", "expect": 0},
+        {"from": "inactive", "event": "status", "after_us": 0, "to": "done", "expect": 0},
+        {"from": "active", "event": "status", "after_us": 0, "to": "done", "expect": 1},
+        {"from": "active", "event": "recover", "after_us": 30, "to": "still_on", "expect": 0},
+        {"from": "active", "event": "pass", "after_us": 1, "to": "healing", "expect": 0},
+        {"from": "active", "event": "pass", "after_us": 5, "to": "healing", "expect": 0},
+        {"from": "healing", "event": "status", "after_us": 8, "to": "done", "expect": 1},
+        {"from": "healing", "event": "recover", "after_us": 6, "to": "not_yet", "expect": 0},
+        {"from": "healing", "event": "recover", "after_us": 8, "to": "idle", "expect": 0},
+        {"from": "not_yet", "event": "status", "after_us": 0, "to": "done", "expect": 1},
+        {"from": "not_yet", "event": "status", "after_us": 2, "to": "done", "expect": 1},
+        {"from": "not_yet", "event": "recover", "after_us": 2, "to": "idle", "expect": 0},
+        {"from": "healing", "event": "fail", "after_us": 1, "to": "interrupted", "expect": 0},
+        {"from": "healing", "event": "inhibit", "after_us": 1, "to": "interrupted", "expect": 0},
+        {"from": "interrupted", "event": "recover", "after_us": 30, "to": "still_on", "expect": 0},
+        {"from": "still_on", "event": "status", "after_us": 0, "to": "done", "expect": 1}
+      ]
+    }
+  ]
+}

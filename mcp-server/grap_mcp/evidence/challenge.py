@@ -106,7 +106,7 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
               shrink_limit=32, diagnose=False, diagnosis_limit=8, distinguish=False, probe_limit=32,
               generalize=False, generalize_limit=128, synthesize=False, synthesis_limit=None,
               prove=False, proof_limit=4096, adequacy=False, adequacy_depth=4, interview=None,
-              expanded=False, guarded=False):
+              expanded=False, guarded=False, composed=False):
     """Build a test-only candidate and keep its observations separate from injected edits."""
     if type(shrink_limit) is not int or not 1 <= shrink_limit <= 512:
         raise ValueError("shrink limit must be between 1 and 512")
@@ -123,10 +123,10 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
         # considers all compatible timings and measures the next question.
         prove = True
         adequacy = interview.get("ask", True)
-    if expanded or guarded:
+    if expanded or guarded or composed:
         prove = True
     if synthesis_limit is None:
-        synthesis_limit = 8 if adequacy or expanded or guarded else 2
+        synthesis_limit = 8 if adequacy or expanded or guarded or composed else 2
     if type(synthesis_limit) is not int or not 1 <= synthesis_limit <= 8:
         raise ValueError("synthesis limit must be between 1 and 8")
     if type(proof_limit) is not int or not 1 <= proof_limit <= MAX_STATES:
@@ -205,6 +205,6 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
                           report.get("lock_sha256") if run else None, synthesis_limit, distinguish or generalize,
                           proof_limit=proof_limit if prove or adequacy else None,
                           adequacy_depth=adequacy_depth if adequacy else None, interview=interview,
-                          expanded=expanded, guarded=guarded)
+                          expanded=expanded, guarded=guarded, composed=composed)
     _record(result, nodes, evidence / "graph")
     return result

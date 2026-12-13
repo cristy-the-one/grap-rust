@@ -22,17 +22,24 @@ class JointSession(ControllerInterview):
 
     @property
     def can_expand(self):
-        return bool(self.current and joint_recovery.can_expand(self.current))
+        return bool(self.current and joint_recovery.expansion(self.current))
+
+    @property
+    def search_stage(self):
+        if self.current and (stage := joint_recovery.expansion(self.current)):
+            return stage
+        stages = {joint_recovery.grammar(code) for code in self.codes.values()}
+        if len(stages) != 1:
+            raise ValueError("the joint population must share one synthesis grammar")
+        return stages.pop()
 
     @property
     def guarded(self):
-        if self.can_expand:
-            return self.current["state"] == "no_design"
-        return any(any(timed.guards(code)) for code in self.codes.values())
+        return self.search_stage in ("guarded", "composed")
 
     @property
     def expanded(self):
-        return self.can_expand or any(code["family"] == "timed" for code in self.codes.values())
+        return self.search_stage != "scalar"
 
     def expand(self, *, timeout=10):
         """Advance one search stage without changing the saved evidence."""

@@ -310,6 +310,7 @@ class Session(Transcript):
         report = challenge(self.project, self.profile, path, check, run=True, timeout=timeout,
                            synthesis_limit=ctx["limit"], proof_limit=ctx["proof_limit"],
                            expanded=ctx.get("expanded", False), guarded=ctx.get("guarded", False),
+                           composed=ctx.get("composed", False),
                            adequacy_depth=ctx["depth"], interview=dict(law=ctx["law"], excluded=record["excluded"]))
         if report["profile"]["sha256"] != ctx["profile"] or report["rules"]["sha256"] != digest(path.read_bytes()):
             raise ValueError("interview inputs changed during verification")
@@ -332,7 +333,7 @@ class Session(Transcript):
 
 
 def open_session(project, profile, rules, root, *, law=None, limit=8, depth=4, proof_limit=4096,
-                 expanded=False, guarded=False):
+                 expanded=False, guarded=False, composed=False):
     """Rebuild the cumulative suite from the caller's inputs and ordered decisions."""
     if any(type(n) is not int or not 1 <= n <= cap for n, cap in ((limit, 8), (depth, 5), (proof_limit, MAX_STATES))):
         raise ValueError("invalid interview search limits")
@@ -345,7 +346,9 @@ def open_session(project, profile, rules, root, *, law=None, limit=8, depth=4, p
         raise ValueError("select a library state machine with --law from " + ", ".join(eligible))
     context = dict(version=1, revision=project.revision, profile=profile_ref["sha256"], rules=ref["sha256"],
                    law=law, depth=depth, limit=limit, proof_limit=proof_limit)
-    if guarded:
+    if composed:
+        context["composed"] = True
+    elif guarded:
         context["guarded"] = True
     elif expanded:
         context["expanded"] = True

@@ -124,6 +124,8 @@ see a case where an out-of-model question separates two designs.
   outcomes in the examples. Failure to find a candidate cannot establish
   a contradiction. Direct `--guarded` selects this search. The joint
   `--expand` flow tries it after a timed recovery returns `no_design`.
+  If this stage also returns `no_design`, the next search tries
+  [paired timed transitions](composed.md) with an observable mode.
 - Guarded [certificates](controller-proofs.md) use
   `grap-controller-proof-v3`. Clock ages saturate at the largest read
   or guard threshold. For order comparisons, the proof also retains

@@ -18,8 +18,9 @@ from grap_mcp.evidence.induction import induce  # noqa: E402
 from grap_mcp.evidence.induction_probes import boundaries  # noqa: E402
 from grap_mcp.evidence.induction_review import describe  # noqa: E402
 from grap_mcp.evidence.interview import decision_for, open_session  # noqa: E402
-from grap_mcp.evidence.interview_review import exclusion, guard_line, label, ranks, word  # noqa: E402
+from grap_mcp.evidence.interview_review import exclusion, guard_lines, label, ranks, word  # noqa: E402
 from grap_mcp.evidence.joint import open_joint  # noqa: E402
+from grap_mcp.evidence.joint_recovery import expansion  # noqa: E402
 from grap_mcp.evidence.joint_review import description, outlook as joint_outlook  # noqa: E402
 
 
@@ -44,7 +45,11 @@ def _timing(row):
         if search := row.get("recovery"):
             if search.get("expanded"):
                 stage = "Conditional update search" if search.get("guarded") else "Expanded timing search"
+                if search.get("composed"):
+                    stage = "Paired transition search"
                 print("  " + stage + (" (limit reached)" if search["truncated"] else ""))
+                if search.get("sampled"):
+                    print("  The build shortlist covers only a sample of fitting designs.")
             print(f'  Recovery after {search["answer"]} rejected {search["rejected"]} programs')
             print(f'  Initial policy fits {search["fits"]}   Designs tried {search["tried"]}   Certified {len(search["sources"])}')
             print(f'  {search["agreement"]["reason"]}')
@@ -52,8 +57,12 @@ def _timing(row):
             print('  Add --recover --run to search for new controllers with all answers preserved.')
         if row.get("state") == "model_gap":
             print('  Add --expand --run to search with two clocks, multiple cutoffs and mode-dependent outputs.')
+        if expansion(row) in ("guarded", "composed"):
+            stage = "paired timed transitions" if expansion(row) == "composed" else "conditional updates"
+            print(f'  Add --expand --run to search for {stage}.')
+        plans = {p["structure"]: p for p in row.get("designs", [])}
         for family in row["structures"]:
-            print(f'    {description(family)}')
+            print(f'    {description(family, plans.get(family["rank"]))}')
         if forecast := joint_outlook(row):
             print(f'  {forecast}')
         if "basis" in row:
@@ -93,8 +102,8 @@ def _show(session):
         print(f'  Clock reference {q["stored_us"]} us   Elapsed {q["age_us"]} us')
     if entries := q.get("guard_trace"):
         print("  Conditional updates predicted by the models")
-        for entry in entries:
-            print("    " + guard_line(entry))
+        for line in guard_lines(entries):
+            print("    " + line)
     print(f'  What should {q["event"]} return after {q["after_us"]} us?')
     for choice in q["choices"]:
         suffix = ""
@@ -162,7 +171,9 @@ def main(argv=None):
     parser.add_argument("--recover", action="store_true",
                         help="resynthesize after a joint answer eliminates every remaining program")
     parser.add_argument("--expand", action="store_true",
-                        help="include --recover and widen a joint model gap to timed and then guarded updates")
+                        help="include --recover and try timed, guarded and paired transitions in sequence")
+    parser.add_argument("--composed", action="store_true",
+                        help="infer two timed transitions into and out of an observed mode in the source session")
     parser.add_argument("--timed", action="store_true",
                         help="use multiple timing regions, independent clocks and a mode bit in the source session")
     parser.add_argument("--guarded", action="store_true",
@@ -184,7 +195,7 @@ def main(argv=None):
         parser.error("--recover needs --joint")
     if args.expand and not args.joint:
         parser.error("--expand needs --joint")
-    if (args.timed or args.guarded) and (args.induce or args.deadlines):
+    if (args.timed or args.guarded or args.composed) and (args.induce or args.deadlines):
         parser.error("use --joint to investigate multi-region timing")
     if (args.interactive or args.answer is not None or args.recover or args.expand) and not args.run:
         parser.error("building a round requires --run")
@@ -201,7 +212,7 @@ def main(argv=None):
     try:
         session = open_session(CargoProject(args.project), args.profile, args.laws, args.session,
                                law=args.law, limit=args.limit, depth=args.depth, proof_limit=args.proof_limit,
-                               expanded=args.timed, guarded=args.guarded)
+                               expanded=args.timed, guarded=args.guarded, composed=args.composed)
         if args.induce:
             return _induce(session, args)
         if args.deadlines or args.joint:

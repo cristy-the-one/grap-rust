@@ -74,40 +74,6 @@ def _simulate(rows, actions, event, guard):
     return states if len(outcomes) == 2 else None, last
 
 
-def _responses(samples, states, columns):
-    """Fit the least segmented response on the clocks available in this program."""
-    outputs = {}
-    for event, observations in samples.items():
-        labels = [v for _, _, v in observations]
-        if len(set(labels)) == 1:
-            outputs[event] = dict(kind="constant", value=labels[0])
-            continue
-        ages = {timed.START: [now for _, now, _ in observations]}
-        for slot in (0, 1):
-            if columns[slot]:
-                ages[slot] = [None if (stamp := states[p][slot + 1]) is None else now - stamp
-                              for p, now, _ in observations]
-
-        def fit(indices):
-            rules = [timed_fit._fit(indices, labels, values, slot) for slot, values in ages.items()]
-            return min((r for r in rules if r), key=lambda r: len(r["cuts"]), default=None)
-
-        rule = fit(range(len(labels)))
-        branches = [rule] if rule else []
-        if columns[2]:
-            groups = [[], []]
-            for i, (p, _, _) in enumerate(observations):
-                groups[states[p][0]].append(i)
-            if all(groups):
-                pair = [fit(indices) for indices in groups]
-                if all(pair) and (not rule or sum(len(r["cuts"]) for r in pair) + 1 < len(rule["cuts"])):
-                    branches = pair
-        if not branches:
-            return None
-        outputs[event] = dict(kind="regions", branches=branches)
-    return outputs
-
-
 def _live(outputs, action, guard, columns):
     """Keep only writes that can influence an observation or its enabling condition."""
     used = {r["clock"] for out in outputs.values() for r in out.get("branches", ())}
@@ -165,7 +131,7 @@ def search(rows, limit):
                         info["work"] += len(rows)
                         info["tried"] += 1
                         states, last = _simulate(rows, actions, event, guard)
-                        outputs = _responses(samples, states, columns) if states else None
+                        outputs = timed_fit.fit_responses(samples, states, columns[:2], columns[2]) if states else None
                         if outputs and _live(outputs, action, guard, columns):
                             info["fits"] += 1
                             for choice in _thresholds(guard, last, limit):

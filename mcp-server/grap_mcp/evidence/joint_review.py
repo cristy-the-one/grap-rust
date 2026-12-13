@@ -19,8 +19,15 @@ td small,th small{display:block;color:#546a75;font-weight:400}
 """
 
 
-def description(family):
-    timing = ", ".join(f"{timed.describe_axis(e)} {interval(pair)} µs" for e, pair in family["ranges"].items())
+def _timing(family, plan):
+    fields = [f"{e} if {timed.describe_guard(op['guard'])}" for e, op in plan["actions"].items()
+              if isinstance(op, dict) and "guard" in op] if plan else []
+    fields.extend(f"{timed.describe_axis(e, plan)} {interval(pair)} µs" for e, pair in family["ranges"].items())
+    return ", ".join(fields)
+
+
+def description(family, plan=None):
+    timing = _timing(family, plan)
     return f'#{family["rank"]}  {timing or "fixed outputs"}'
 
 
@@ -82,8 +89,7 @@ def _table(row, recovered):
             if entry is None:
                 yield '<td class="drop">Eliminated</td>'
             else:
-                timing = ", ".join(f"{timed.describe_axis(e, plan)} {interval(v)} µs"
-                                   for e, v in entry["ranges"].items())
+                timing = _timing(entry, plan)
                 style = "keep" if item is not row else ""
                 n = entry["remaining"]
                 yield (f'<td class="{style}">{escape(timing or "Fixed")}'
@@ -103,6 +109,8 @@ def _recovery(row, previous):
              else "Searching beyond the original controllers")
     if search.get("guarded"):
         title = "Searching for conditional state updates"
+    if search.get("composed"):
+        title = "Searching for timed transitions into and out of a mode"
     yield (f'<section class="info"><h3>{title}</h3>'
            f'<p>Requiring <strong>{answer["value"]}</strong> on <code>{escape(prompt)}</code> '
            f'eliminated all {search["rejected"]} remaining programs. '
@@ -116,6 +124,8 @@ def _recovery(row, previous):
                    f'tried {search["tried"]} and certified {len(search["sources"])}.</p>')
     if search.get("truncated"):
         yield '<p>The timed search reached a limit. Additional structures may fit.</p>'
+    if search.get("sampled"):
+        yield '<p>The build shortlist covers only a sample of fitting designs.</p>'
     yield ('<div class="links"><a href="check/search/review.html#synthesis">Synthesis and Rust checks</a>'
            '<a href="check/search/challenge.json">Search record</a></div>')
     if search["sources"]:
@@ -189,7 +199,10 @@ def render_joint(previous, row):
         if row["state"] == "model_gap":
             parts.append('<section>Use <code>--expand --run</code> to search with two clocks, multiple '
                          'timing regions and mode-dependent responses.</section>')
-        elif joint_recovery.can_expand(row):
+        elif joint_recovery.expansion(row) == "composed":
+            parts.append('<section>Use <code>--expand --run</code> to search for paired timed transitions '
+                         'with a shared mode and conditional timer resets.</section>')
+        elif joint_recovery.expansion(row) == "guarded":
             parts.append('<section>Use <code>--expand --run</code> to search for conditional updates '
                          'based on mode, elapsed time or clock order.</section>')
     if row["structures"]:

@@ -37,6 +37,13 @@ def _search(data):
         stop = " A search limit was reached." if info["truncated"] else ""
         yield (f'<p>Bounded search over {info["clocks"]} clock histories and {info["modes"]} mode '
                f'partitions. Counts include fitting assignments that simplify to the same design.{stop}</p>')
+    if info := data.get("composed"):
+        stop = " A search limit was reached." if info["truncated"] else ""
+        if info["sampled"]:
+            stop += " The build shortlist covers only a sample of fitting designs."
+        yield (f'<p>Tested {info["charts"]} assignments of an observed mode to two timed transitions. '
+               f'The search split paired thresholds {info["splits"]} times while replaying both clocks. '
+               f'Each range pair preserves one training execution. Each compiled pair needs its own proof.{stop}</p>')
     if info := data.get("guarded"):
         stop = " A search limit was reached." if info["truncated"] else ""
         yield (f'<p>Conditional updates with up to {info["writes"]} register writes. '
@@ -103,8 +110,12 @@ def _candidates(data):
     yield '<div class="timeline"><table class="policies"><thead><tr><th>Event</th>'
     for plan in plans:
         interval = ""
+        if probe := plan.get("mode_probe"):
+            interval = f'<br>Mode reported by {escape(probe)}'
         if pair := plan.get("guard_interval_us"):
             interval = f'<br>Guard range on training histories<br>{pair[0]}–{pair[1]} µs'
+        for event, (low, high) in plan.get("guard_intervals_us", {}).items():
+            interval += f'<br>{escape(event)} {low}-{high} µs'
         yield f'<th>#{plan["rank"]} · {escape(plan["family"])}{interval}</th>'
     yield '</tr></thead><tbody>'
     for event in plans[0]["actions"]:

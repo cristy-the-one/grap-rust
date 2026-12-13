@@ -122,6 +122,12 @@ A timer acknowledges every feed identically. Grap asks when it expires
 to tell which feeds actually restarted it. A reset can depend on elapsed
 time, a mode bit or the order of two timestamps.
 
+**Learn qualification and recovery together** with [paired timed transitions](docs/composed.md).
+Grap finds six ways to satisfy the fault monitor's 139 histories. Three
+questions distinguish a 5 µs qualification delay and a 7 µs recovery
+delay. A second example learns a relay cycle in which each transition
+starts the other timer.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.
