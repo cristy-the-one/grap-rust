@@ -27,6 +27,11 @@ capture plan and a pytest collector for supported timing and concurrency tests.
 The three-thread example shows how two channel transfers establish a wrong-engine
 dispatch. Leave out one transfer and Grap identifies the missing evidence.
 
+**Generate a failing test** with the [guided search walkthrough](docs/guided-search.md).
+The watchdog passes its smoke test. Grap tries new heartbeat histories, finds
+an early warning after rearming and reduces the failure to six calls. Replay
+those calls against a corrected controller with `--regress`.
+
 The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
 including ranking changes and the limits of sharded text scoring.
 

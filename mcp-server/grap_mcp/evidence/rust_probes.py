@@ -172,8 +172,9 @@ def _wrap_queue(inserts, queue, index):
             inserts[end] = ")" + inserts[end]
 
 
-def instrument_rust(plan, raw, path, template):
-    sites = locate(raw)
+def instrument_rust(plan, raw, path, template, *, sites=None, driver=""):
+    if sites is None:
+        sites = locate(raw)
     mains = [s for s in sites if s["name"] == "main" and s["owner"] is None]
     edits, streams, inserts = defaultdict(list), [], defaultdict(str)
     for check in plan["checks"]:
@@ -195,8 +196,10 @@ def instrument_rust(plan, raw, path, template):
         streams.append((check["id"], check["clock"]))
     if not streams:
         return {}
-    edits[mains[0]["entry"], mains[0]["exit"], False].insert(
-        0, "let __grap_guard = crate::__grap_capture::begin();")
+    entry = edits[mains[0]["entry"], mains[0]["exit"], False]
+    entry.insert(0, "let __grap_guard = crate::__grap_capture::begin();")
+    if driver:
+        entry.insert(1, driver)
     for (start, end, result), calls in edits.items():
         body = "\n        ".join(calls)
         if result:

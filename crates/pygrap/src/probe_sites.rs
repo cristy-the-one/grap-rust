@@ -6,8 +6,81 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use syn::spanned::Spanned;
-use syn::visit::Visit;
-use syn::{Attribute, Block, FnArg, ImplItem, Item, Pat, ReturnType, Signature, Type};
+use syn::visit::{self, Visit};
+use syn::{
+    Attribute, BinOp, Block, Expr, FnArg, ImplItem, Item, Lit, Pat, ReturnType, Signature, Type,
+};
+
+/// Recognize a literal presence switch in std::env::args().any(|a| a == "--flag").
+/// Ignore comments, arbitrary string literals, macros and other iterators.
+fn presence_switch(call: &syn::ExprMethodCall) -> Option<String> {
+    let Expr::Call(args) = &*call.receiver else {
+        return None;
+    };
+    let Expr::Path(path) = &*args.func else {
+        return None;
+    };
+    if call.method != "any"
+        || !args.args.is_empty()
+        || call.args.len() != 1
+        || path.qself.is_some()
+        || !path
+            .path
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .eq(["std", "env", "args"])
+    {
+        return None;
+    }
+    let Expr::Closure(predicate) = call.args.first()? else {
+        return None;
+    };
+    let Pat::Ident(id) = predicate.inputs.first()? else {
+        return None;
+    };
+    let Expr::Binary(test) = &*predicate.body else {
+        return None;
+    };
+    if !matches!(test.op, BinOp::Eq(_)) || predicate.inputs.len() != 1 {
+        return None;
+    }
+    let literal = match (&*test.left, &*test.right) {
+        (Expr::Path(p), Expr::Lit(l)) | (Expr::Lit(l), Expr::Path(p))
+            if p.path.is_ident(&id.ident) =>
+        {
+            l
+        }
+        _ => return None,
+    };
+    let Lit::Str(value) = &literal.lit else {
+        return None;
+    };
+    let flag = value.value();
+    let name = flag.strip_prefix("--")?;
+    if !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return None;
+    }
+    Some(flag)
+}
+
+#[derive(Default)]
+struct Switches(Vec<(String, usize)>);
+
+impl<'ast> Visit<'ast> for Switches {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if let Some(flag) = presence_switch(call) {
+            self.0.push((flag, call.method.span().start().line));
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_item(&mut self, _: &'ast Item) {}
+}
 
 fn simple(ty: &Type) -> Option<String> {
     let Type::Path(path) = ty else { return None };
@@ -122,6 +195,15 @@ impl Scope {
         }
         row.set_item("plain", supported)?;
         row.set_item("parameters", parameters)?;
+        row.set_item(
+            "borrowed_self",
+            sig.receiver().is_some_and(|r| r.reference.is_some()),
+        )?;
+        if self.owner.is_none() && sig.ident == "main" {
+            let mut switches = Switches::default();
+            switches.visit_block(block);
+            row.set_item("switches", switches.0)?;
+        }
         row.set_item("result", result)?;
         row.set_item("may_escape", escape.0)?;
         row.set_item("queues", queue::candidates(py, block)?)?;

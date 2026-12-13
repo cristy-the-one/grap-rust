@@ -166,7 +166,7 @@ def generate(source, profile, templates, *, revision="", requirement=None, run_i
         raw = source.read_bytes()
         report = review_temporal(rules, local_revision=sha256(raw).hexdigest(),
                                  events=events, requirement=requirement)
-        plan = _plan(report)
+        plan = probe_plan(report)
         files = instrument_rust(plan, raw, source.name, (templates / "probe_runtime.rs").read_text("utf-8"))
     else:
         import pygrap
@@ -184,14 +184,14 @@ def generate(source, profile, templates, *, revision="", requirement=None, run_i
                                          requirement=requirement, run_id=run_id)
             except pygrap.GraphError as exc:
                 raise ValueError(str(exc)) from exc
-            plan = _plan(report)
+            plan = probe_plan(report)
             files = _archive_probes(plan, report, verification, (templates / "pytest_collector.py").read_text("utf-8"))
     plan["summary"] = dict(Counter(c["action"] for c in plan["checks"]))
     plan["outputs"] = {name: sha256(data).hexdigest() for name, data in files.items()}
     return plan, files
 
 
-def _plan(report):
+def probe_plan(report):
     plan = {key: report[key] for key in ("project", "scope", "revision", "run_id", "profile", "event_source")}
     plan.update(version=1, checks=[_check(c) for r in report["temporal"] for c in r["checks"]])
     return plan

@@ -7,6 +7,9 @@ probes. Each run creates a new directory with `plan.json`, an offline
 `review.html` and any applicable collector. The planner leaves the input
 untouched. It never builds, imports or runs code from the input.
 
+To generate new inputs for a trusted local Rust controller and reduce
+reproducible violations to regression tests, see [guided search](guided-search.md).
+
 ## Build the Python extension
 
 Use Python 3.11 or newer, Rust and maturin. From the repository root in
