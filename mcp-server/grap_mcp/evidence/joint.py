@@ -1,7 +1,7 @@
 """Ask one question across every certified controller and its compatible timings."""
 
-from . import joint_policy, joint_search
-from .controller_interview import ControllerInterview, open_branch
+from . import joint_policy, joint_recovery, joint_search
+from .controller_interview import ControllerInterview, _evidence, open_branch
 from .joint_review import render_joint
 
 
@@ -16,13 +16,59 @@ class JointSession(ControllerInterview):
     def _render(self, record):
         return render_joint(self.rounds, record)
 
+    @property
+    def can_recover(self):
+        return bool(self.current and self.current["state"] == "conflict")
+
+    def recover(self, *, timeout=10):
+        """Publish a new search without answering twice or altering the rejected round."""
+        if not self.can_recover:
+            raise ValueError("recovery requires a joint answer that eliminated every current program")
+        self.project.check_evidence_dir(self.root)
+        return self._publish(None, self.definitions, self.excluded, timeout)
+
+    def _replay_decision(self, record):
+        if self.can_recover:
+            if record["decision"] is not None or not record.get("recovery"):
+                raise ValueError("a recovery must preserve the rejected answer exactly once")
+        else:
+            super()._replay_decision(record)
+
+    def _build(self, folder, record, timeout):
+        if not self.can_recover:
+            return super()._build(folder, record, timeout)
+        summary, restart = joint_recovery.build(self, folder, timeout)
+        record["recovery"] = summary
+        if restart:
+            ControllerInterview._build(restart, folder, record, timeout)
+        else:
+            record.update(joint_recovery.stopped(summary, self.target["function"]))
+            _evidence(folder / "check/evidence/graph", record, self.rounds)
+
+    def _remember(self, folder, record):
+        if not self.can_recover:
+            if "recovery" in record:
+                raise ValueError("unexpected recovery without a rejected population")
+            return super()._remember(folder, record)
+        summary, restart = joint_recovery.restore(self, folder)
+        if summary != record["recovery"]:
+            raise ValueError("recovery differs from the checked search")
+        if not restart:
+            expected = joint_recovery.stopped(summary, self.target["function"])
+            if "question" in record or any(record.get(k) != v for k, v in expected.items()):
+                raise ValueError("failed recovery cannot supply a question or a design")
+            return
+        ControllerInterview._remember(restart, folder, record)
+        self.documents, self.tables, self.start = restart.documents, restart.tables, restart.start
+        self.base_count, self.cases = restart.base_count, restart.cases
+
     def _choose(self, decision, excluded, slots):
         laws = [dict(model=m) for m in self.tables.values()]
         if decision:
             prior = self.current
             pool = joint_search.narrow(prior["structures"], prior["question"], decision["value"])
-            decisions = [r["decision"] for r in self.rounds[1:]] + [decision]
-            for before, answer in zip(self.rounds, decisions, strict=True):
+            decisions = [r["decision"] for r in self.active[1:]] + [decision]
+            for before, answer in zip(self.active, decisions, strict=True):
                 laws = joint_policy.extend(laws, self.target, before["question"], answer["value"])
         else:
             pool = joint_search.families(self.documents, self.tables)
@@ -40,7 +86,7 @@ class JointSession(ControllerInterview):
 
     def _basis(self, row):
         initial = joint_search.families(self.documents, self.tables)
-        return joint_policy.basis(self.rounds, row, self.codes, initial)
+        return joint_policy.basis(self.active, row, self.codes, initial)
 
 
 def open_joint(session, root, *, number=None):

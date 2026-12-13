@@ -41,6 +41,11 @@ the predictions on Rust. Enter an integer or `exclude`, optionally
 followed by `|` and a reason. A blank line pauses the session. Repeat
 the interactive command to resume.
 
+Add [`--recover`](recovery.md) to the interactive command to search for
+new controllers if an answer eliminates every current program. You can
+also run `python scripts/interview.py @inputs --recover --run` after
+a saved `conflict`. The new search keeps all previous laws and exclusions.
+
 Keep the output separate from the source session and Cargo source trees.
 Repeat the source settings, including any `--limit`, `--law`, `--depth`
 and `--proof-limit`. Pin `--round` if the source might advance. Omitting
@@ -170,7 +175,10 @@ complete tree supplies a worst-case answer count.
 | `asking` | A question is ready. A preview has no new Rust observations. |
 | `resolved` | One program remains in this population. |
 | `unresolved` | No permitted first disagreement within the depth separates the remaining programs. |
-| `conflict` | The supplied output eliminates this population. The answer remains in the laws. Other structures may satisfy it. |
+| `conflict` | The supplied output eliminates this population. Use [recovery](recovery.md) to search beyond it. |
+| `model_gap` | The tables agree, but the controller grammar cannot fit the observed histories. |
+| `contradiction` | Two tables require different outputs for the same timed input. |
+| `no_design` | The recovery search certified no implementation within its limits. |
 | `capacity` | Another answer would exceed 32 laws or 512 cases. |
 
 A question has a budget of 50,000 clock regions. Exhaustion, a failed

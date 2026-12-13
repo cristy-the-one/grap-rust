@@ -124,6 +124,34 @@ def _history(rounds):
         yield '</div>'
 
 
+def disagreement(agreement):
+    if "witness" not in agreement:
+        return ""
+    witness = agreement["witness"]
+    path = " → ".join(f'{r["event"]}@{r["us"]}' for r in witness["history"])
+    claims = "".join(f'<li><code>{escape(c["law"])}</code> in state <code>{escape(c["state"])}</code>'
+                     f' requires <strong>{c["expect"]}</strong></li>' for c in witness["claims"])
+    return ('<section><h3>Same timed input, different requirements</h3>'
+            f'<p>From startup in µs · <code>{escape(path)}</code></p><ul>{claims}</ul></section>')
+
+
+def gap_cases(core):
+    histories = core["histories"]
+    yield (f'<section><h3>Why the model falls short</h3><p>These {len(histories)} of {core["total"]} histories '
+           'are enough to rule out every supported controller. Times are in microseconds.</p>')
+    for history in histories[:12]:
+        path = " → ".join(f'{r["event"]}@{r["us"]} = {r["expect"]}' for r in history["steps"])
+        yield (f'<p><strong>{escape(history["law"])} · case {history["case"]}</strong> '
+               f'<code>{escape(path)}</code></p>')
+    if len(histories) > 12:
+        yield '<p>See the round record for all histories.</p>'
+    if core["irreducible"]:
+        yield '<p>Removing any one of these histories lets a supported controller fit the rest.</p>'
+    else:
+        yield '<p>Reduction reached its limit. A smaller set may suffice.</p>'
+    yield '</section>'
+
+
 def render_interview(previous, row):
     title = {"asking": "What should the final event return?", "single": "One certified design remains",
              "unresolved": "Designs still overlap", "no_design": "No certified design found",
@@ -142,6 +170,9 @@ def render_interview(previous, row):
         parts.extend(_prompt(row))
     else:
         parts.append(f'<section>{escape(row["reason"])}</section>')
+        parts.append(disagreement(row.get("agreement", {})))
+        if "core" in row:
+            parts.extend(gap_cases(row["core"]))
     if row.get("audit") and len(row["audit"]["effects"]) > 1:
         parts.extend(_audit(row["audit"]))
     if previous:

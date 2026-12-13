@@ -31,6 +31,17 @@ def _evidence(folder, row, rounds):
         previous = graph.add_node(ctx["source_sha256"], "CertifiedController")
     row["controller_node"] = previous
     for before, after in zip(rounds, [*rounds[1:], row]):
+        if recovery := after.get("recovery"):
+            node = graph.add_node(before["seal"], "ControllerSearch")
+            graph.add_edge(previous, node, 1.0, dict(role="triggered", outcome=recovery["state"],
+                                                     round=after["number"]))
+            base = f'../../../round-{after["number"]:03d}/check/search/evidence'
+            for source in recovery["sources"]:
+                controller = graph.add_node(source["sha256"], "CertifiedController")
+                graph.add_edge(node, controller, 1.0, dict(role="recovered", rank=source["rank"],
+                                                            certificate=f'{base}/{source["certificate"]}'))
+            previous = node
+            continue
         prior = graph.add_node(word(before["question"]), "RequirementQuestion")
         graph.add_edge(previous, prior, 1.0, dict(role="next_question", seal=before["seal"]))
         answer = after["decision"]
@@ -77,6 +88,12 @@ class ControllerInterview(Transcript):
     base_count: int
     cases: int
     tables: dict
+    start: int = 0
+
+    @property
+    def active(self):
+        """Rounds since the latest synthesis, whose laws already include all earlier answers."""
+        return self.rounds[self.start:]
 
     def _check_inputs(self):
         super()._check_inputs()
@@ -96,7 +113,7 @@ class ControllerInterview(Transcript):
         """Return the question numbers and law IDs for a smaller resolved suite."""
 
     def _next(self, decision, excluded):
-        added = sum("law" in r["decision"] for r in self.rounds[1:]) + int(bool(decision and "law" in decision))
+        added = sum("law" in r["decision"] for r in self.active[1:]) + int(bool(decision and "law" in decision))
         slots = min(MAX_LAWS - self.base_count, MAX_CASES - self.cases) - added
         result, tree = self._choose(decision, excluded, slots)
         if result["state"] == "asking":
@@ -126,7 +143,7 @@ class ControllerInterview(Transcript):
                 raise ValueError("a conflicting answer cannot have a certified endpoint")
             return
         self._check_proofs(root, folder / "laws.json", record["designs"], record)
-        if expected["state"] == "resolved" and self.rounds and (active := self._basis(record)):
+        if expected["state"] == "resolved" and self.active and (active := self._basis(record)):
             compact = root / self.compact_name
             laws = {d["id"]: d for d in self.definitions}
             subset = self.definitions[:self.base_count] + [laws[name] for _, name in active]
@@ -179,7 +196,7 @@ class ControllerInterview(Transcript):
                 _measure(self.project, suite, self.target, self.layout, self.path, record)
             if tree is not None:
                 save(root / "policy.json", tree)
-            if record["state"] == "resolved" and self.rounds and (active := self._basis(record)):
+            if record["state"] == "resolved" and self.active and (active := self._basis(record)):
                 compact = root / self.compact_name
                 compact.mkdir()
                 definitions = self.definitions[:self.base_count]

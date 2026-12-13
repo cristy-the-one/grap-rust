@@ -6,7 +6,7 @@ from itertools import product
 import random
 import subprocess
 
-from grap_mcp.evidence import joint_policy, joint_search, state_rust
+from grap_mcp.evidence import joint_policy, joint_search, state_certificate, state_inference, state_product, state_rust
 from grap_mcp.evidence.cargo_project import CargoProject
 from .test_cargo_impact import cargo
 from .test_joint import _population
@@ -62,8 +62,8 @@ def _warning_counts(pattern, population):
     return result
 
 
-def test_each_split_is_optimal_over_all_timer_histories():
-    _, codes, _, nodes = _tree()
+def _check_splits(codes, nodes):
+    """Compare every question to all reachable quiet, warning and idle counts."""
     patterns = set(_patterns(codes))
     exceptions = []
 
@@ -72,23 +72,32 @@ def test_each_split_is_optimal_over_all_timer_histories():
         if "branches" not in node:
             family, = node["structures"]
             return [(family["rank"], family["ranges"]["sample"][0])]
-        quiet, warning = (check(node["branches"][bit]) for bit in ("0", "1"))
+        groups = {int(value): check(child) for value, child in node["branches"].items()}
+        programs = [program for group in groups.values() for program in group]
         population = defaultdict(list)
-        for rank, cutoff in quiet + warning:
+        for rank, cutoff in programs:
             population[rank].append(cutoff)
-        reachable = 0
+        reachable = defaultdict(int)
         for pattern in patterns:
-            reachable |= _warning_counts(pattern, population)
-        n = len(quiet) + len(warning)
-        assert reachable & (1 << len(warning))
-        best = min(max(k, n - k) for k in range(n + 1) if reachable & (1 << k))
-        assert max(len(quiet), len(warning)) == best
+            idle = sum(len(population[rank]) for rank, ref in pattern
+                       if ref is None and codes[rank]["outputs"]["sample"]["absent"] == -7)
+            reachable[idle] |= _warning_counts(pattern, population)
+        n = len(programs)
+        assert reachable[len(groups.get(-7, []))] & (1 << len(groups.get(1, [])))
+        best = min(max(idle, k, n - idle - k) for idle, mask in reachable.items()
+                   for k in range(n - idle + 1) if mask & (1 << k))
+        assert max(map(len, groups.values())) == best
         if best > (n + 1) // 2:
             exceptions.append((n, best))
-        return quiet + warning
+        return programs
 
-    assert len(set(check(0))) == 539
-    assert exceptions == [(34, 18), (34, 18)]
+    assert len(set(check(0))) == nodes[0]["remaining"]
+    return exceptions
+
+
+def test_each_split_is_optimal_over_all_timer_histories():
+    _, codes, _, nodes = _tree()
+    assert _check_splits(codes, nodes) == [(34, 18), (34, 18)]
 
 
 # One offline build. The driver receives no cutoff, rank or expected leaf.
@@ -109,12 +118,9 @@ fn main() {
             drop(run(unit, case));
         }
         let mut i = 0;
-        while let Some((history, us, quiet, warning)) = QUESTIONS[i] {
-            i = match run(unit, history)("sample", us) {
-                0 => quiet,
-                1 => warning,
-                other => panic!("unexpected response {other}"),
-            };
+        while let Some((history, us, branches)) = QUESTIONS[i] {
+            let actual = run(unit, history)("sample", us);
+            i = branches.iter().find(|(value, _)| *value == actual).expect("unknown response").1;
         }
         println!("{i}");
     }
@@ -130,8 +136,47 @@ def _history(steps):
 def test_rust_identifies_all_timers_twice(timer, tmp_path):
     model, codes, pool, nodes = _tree()
     law, _ = _compile(timer, model)
+    assert len(law["cases"]) == 81 and nodes[0]["remaining"] == 539
+    _identify(timer, tmp_path, law["cases"], codes, pool, nodes)
+
+
+@cargo
+def test_rust_identifies_all_recovered_timers_after_a_third_output(timer, tmp_path):
+    laws, codes, pool = _population()
+    q = joint_search.search(laws, codes, pool, [], 4, {})["question"]
+    assert not joint_search.narrow(pool, q, -7)
+    laws = joint_policy.extend(laws, laws[0], q, -7)
+    examples = [_compile(timer, law["model"])[0] for law in laws]
+    proposed = state_inference.infer(examples, 8)
+    assert proposed["fits"] == 12
+    # One of the eight attempts is spent discovering the delayed failure.
+    first = state_product.explore(laws[0]["model"], proposed["candidates"][0], 4096)
+    assert first["state"] == "counterexample" and len(first["steps"]) == 92
+    extra = dict(cases=[dict(steps=first["steps"])])
+    refined = state_inference.infer([*examples, extra], 8)
+    tables = {law["model"]["id"]: law["model"] for law in laws}
+    docs = {}
+    for rank, plan in enumerate(refined["candidates"][:7], 9):
+        code = state_certificate.program(plan)
+        proofs = {k: state_product.explore(model, code, 4096)["invariant"] for k, model in tables.items()}
+        docs[rank] = dict(controller=code, invariants=proofs)
+    codes = {k: d["controller"] for k, d in docs.items()}
+    pool = joint_search.families(docs, tables)
+    first = joint_search.search(laws, codes, pool, [], 4, {})
+    assert first["remaining"] == 630
+    assert [(c["value"], c["remaining"]) for c in first["question"]["choices"]] == [(-7, 180), (0, 225), (1, 225)]
+    report, nodes = joint_policy.build(first, laws, laws[0], codes, [], 4, 30)
+    assert report["histogram"] == {"6": 6, "7": 96, "8": 320, "9": 208}
+    assert report["state"] == "complete" and not report["optimal"]
+    _check_splits(codes, nodes)
+    cases = [case for law in examples for case in law["cases"]]
+    assert len(cases) == 82
+    _identify(timer, tmp_path, [*cases, *extra["cases"]], codes, pool, nodes)
+
+
+def _identify(timer, tmp_path, cases, codes, pool, nodes):
     project = CargoProject(timer)
-    layout = state_rust.inspect(project, METHOD, set(codes[3]["actions"]))
+    layout = state_rust.inspect(project, METHOD, set(next(iter(codes.values()))["actions"]))
     units = list(joint_policy.programs(codes, pool))
     random.Random(9672).shuffle(units)
     source = [_DRIVER, f"const COUNT: usize = {len(units)};"]
@@ -143,15 +188,15 @@ def test_rust_identifies_all_timers_twice(timer, tmp_path):
         arms.append(f"{i} => {{ let mut dev=unit_{i}::Timer::default(); "
                     "Box::new(move |e,t| dev.step(e,t)) },")
     source.extend(["fn new_timer(i: usize) -> Step { match i {", *arms, "_ => unreachable!() }}"])
-    assert len(law["cases"]) == 81
     source.append("const CASES: &[History] = &[")
-    source.extend(_history(c["steps"]) + "," for c in law["cases"])
+    source.extend(_history(c["steps"]) + "," for c in cases)
     source.append("];")
-    source.append("const QUESTIONS: &[Option<(History,u64,usize,usize)>] = &[")
+    source.append("const QUESTIONS: &[Option<(History,u64,&[(i32,usize)])>] = &[")
     for q in nodes:
         if "branches" in q:
             assert q["event"] == "sample"
-            source.append(f'Some(({_history(q["history"])},{q["us"]},{q["branches"]["0"]},{q["branches"]["1"]})),')
+            branches = ",".join(f"({v},{i})" for v, i in q["branches"].items())
+            source.append(f'Some(({_history(q["history"])},{q["us"]},&[{branches}])),')
         else:
             source.append("None,")
     source.append("];")
@@ -162,6 +207,6 @@ def test_rust_identifies_all_timers_twice(timer, tmp_path):
     runs = [subprocess.check_output([exe], cwd=tmp_path, timeout=30) for _ in range(2)]
     assert runs[0] == runs[1]
     leaves = [nodes[int(line)] for line in runs[0].splitlines()]
-    assert len(leaves) == 539
+    assert len(leaves) == len(units) == nodes[0]["remaining"]
     for (rank, cutoffs, _), leaf in zip(units, leaves, strict=True):
         assert leaf["structures"] == [dict(rank=rank, ranges={"sample": [cutoffs["sample"]] * 2}, remaining=1)]

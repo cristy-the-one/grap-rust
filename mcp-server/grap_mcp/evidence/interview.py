@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 import pygrap
 
-from . import interview_audit
+from . import interview_audit, model_gap, table_agreement
 from .cargo_impact import load_links
 from .cargo_laws import compile_laws
 from .cargo_project import CargoProject, digest, snapshot_digest
@@ -39,7 +39,7 @@ def _fingerprint(folder):
         name = path.relative_to(folder).as_posix()
         if name not in ("round.json", "laws.json") and not name.startswith("check/"):
             continue
-        if name.startswith("check/evidence/graph/"):
+        if name.startswith(("check/evidence/graph/", "check/search/evidence/graph/")):
             continue
         if path.is_symlink() or not path.resolve().is_relative_to(root):
             raise ValueError("linked file in interview evidence")
@@ -201,6 +201,15 @@ class Transcript(ABC):
     def _render(self, record):
         """Render a review for the newly sealed round."""
 
+    def _replay_decision(self, record):
+        decision = record["decision"]
+        if not isinstance(decision, dict):
+            raise ValueError("missing decision in interview history")
+        choice = decision_for(self.current, f'{decision["question"]}={decision["value"]}', decision["why"])
+        _apply(self.current, choice, self.target, self.definitions, self.excluded)
+        if choice != decision:
+            raise ValueError("inconsistent decision in interview history")
+
     def _accept(self, folder):
         if folder.is_symlink() or not folder.is_dir() or folder.resolve().parent != self.root:
             raise ValueError("invalid interview round directory")
@@ -214,11 +223,9 @@ class Transcript(ABC):
                 or record["previous"] != (self.current["seal"] if self.current else None)):
             raise ValueError("broken interview history")
         if self.current:
-            decision = record["decision"]
-            choice = decision_for(self.current, f'{decision["question"]}={decision["value"]}', decision["why"])
-            _apply(self.current, choice, self.target, self.definitions, self.excluded)
-            if choice != decision:
-                raise ValueError("inconsistent decision in interview history")
+            self._replay_decision(record)
+        elif record["decision"] is not None:
+            raise ValueError("unexpected decision in the first round")
         if _read(folder / "laws.json") != self._document(self.definitions):
             raise ValueError("the saved suite differs from the interview decisions")
         if record["excluded"] != self.excluded:
@@ -252,7 +259,11 @@ class Transcript(ABC):
             _apply(previous, decision, self.target, definitions, excluded)
         elif answer is not None or why:
             raise ValueError("start the interview before answering")
+        return self._publish(decision, definitions, excluded, timeout)
+
+    def _publish(self, decision, definitions, excluded, timeout):
         self._check_inputs()
+        previous = self.current
         number = len(self.rounds) + 1
         dest = self.root / f"round-{number:03d}"
         if dest.exists():
@@ -279,6 +290,11 @@ class Transcript(ABC):
 @dataclass
 class Session(Transcript):
     catalog: dict = field(default_factory=dict)
+    initial_tables: dict = field(default_factory=dict)
+
+    def preview(self):
+        return dict(state="preview", context=self.context, laws=len(self.definitions),
+                    agreement=table_agreement.check(self.initial_tables))
 
     def _remember(self, folder, record):
         interview_audit.remember(self.catalog, _read(folder / "check/challenge.json"), record["number"])
@@ -295,6 +311,13 @@ class Session(Transcript):
         if report["profile"]["sha256"] != ctx["profile"] or report["rules"]["sha256"] != digest(path.read_bytes()):
             raise ValueError("interview inputs changed during verification")
         record.update(_summary(report, self.current, decision))
+        if record["state"] == "no_design":
+            data, = report["synthesis"]
+            tables = {k: report["laws"][k]["model"] for k in data["laws"]}
+            record["agreement"] = table_agreement.check(tables)
+            record["cause"], record["reason"] = table_agreement.explain_failure(record["agreement"], data)
+            if record["cause"] == "model_gap":
+                record["core"] = model_gap.reduce_cases({k: report["laws"][k] for k in tables})
         if decision:
             catalog = self.catalog.copy()
             interview_audit.remember(catalog, report, record["number"])
@@ -319,6 +342,7 @@ def open_session(project, profile, rules, root, *, law=None, limit=8, depth=4, p
     context = dict(version=1, revision=project.revision, profile=profile_ref["sha256"], rules=ref["sha256"],
                    law=law, depth=depth, limit=limit, proof_limit=proof_limit)
     root = root.resolve()
+    tables = {k: laws[k]["model"] for k in eligible if laws[k]["function"] == laws[law]["function"]}
     session = Session(project, profile, rules, root, context, laws[law],
-                      [v["definition"] for v in laws.values()], [], [])
+                      [v["definition"] for v in laws.values()], [], [], initial_tables=tables)
     return session.resume()

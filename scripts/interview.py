@@ -41,12 +41,18 @@ def _timing(row):
     ctx = row["context"]
     if ctx["mode"] == "joint":
         print(f'  Source round {ctx["origin"]}   Structures {len(row["structures"])}   Programs {row["remaining"]}')
+        if search := row.get("recovery"):
+            print(f'  Recovery after {search["answer"]} rejected {search["rejected"]} programs')
+            print(f'  Initial fits {search["fits"]}   Tried {search["tried"]}   Certified {len(search["sources"])}')
+            print(f'  {search["agreement"]["reason"]}')
+        if row.get("state") == "conflict":
+            print('  Add --recover --run to search for new controllers with all answers preserved.')
         for family in row["structures"]:
             print(f'    {description(family)}')
         if forecast := joint_outlook(row):
             print(f'  {forecast}')
         if "basis" in row:
-            print(f'  Smallest sufficient answer set for the starting programs  {row["basis"]["answers"]}')
+            print(f'  Smallest sufficient answer set for this population  {row["basis"]["answers"]}')
         return
     print(f'  Source round {ctx["origin"]}   Design #{ctx["design"]}   {overview(row)}')
     print(f'  Compatible cutoff assignments in this model  {row["remaining"]}')
@@ -67,6 +73,11 @@ def _show(session):
     print(f'  Review  {session.root / row["folder"] / "index.html"}')
     if row["state"] != "asking":
         print("  " + row["reason"])
+        if core := row.get("recovery", row).get("core"):
+            print(f'  {len(core["histories"])} of {core["total"]} histories rule out the supported controllers.')
+            for case in core["histories"][:12]:
+                path = " -> ".join(f'{s["event"]}@{s["us"]}={s["expect"]}' for s in case["steps"])
+                print(f'    {case["law"]} case {case["case"]}   {path}')
         return
     q = row["question"]
     print(f'\n  From startup  {word(q)} (us)')
@@ -139,6 +150,8 @@ def main(argv=None):
                         help="continue a certified design in a separate deadline interview")
     parser.add_argument("--joint", type=Path, metavar="OUT",
                         help="combine all certified structures and their timings in a separate interview")
+    parser.add_argument("--recover", action="store_true",
+                        help="resynthesize after a joint answer eliminates every remaining program")
     parser.add_argument("--design", type=int, help="certified rank in the source round for --deadlines")
     parser.add_argument("--round", type=int, help="source round for --induce, --deadlines or --joint")
     parser.add_argument("--why", default="", help="record a reason for --answer")
@@ -152,7 +165,9 @@ def main(argv=None):
         parser.error("timeout must be positive and finite")
     if args.interactive and args.json:
         parser.error("--interactive requires text output")
-    if (args.interactive or args.answer is not None) and not args.run:
+    if args.recover and not args.joint:
+        parser.error("--recover needs --joint")
+    if (args.interactive or args.answer is not None or args.recover) and not args.run:
         parser.error("building a round requires --run")
     if args.why and not args.answer:
         parser.error("--why needs --answer")
@@ -186,13 +201,21 @@ def main(argv=None):
                         print(preview["reason"])
                 return 2 if preview["state"] == "incomplete" else 0
         if not session.current and not args.run:
-            preview = dict(state="preview", context=session.context, laws=len(session.definitions))
-            print(json.dumps(preview) if args.json else
-                  f'Ready to interview {session.context["law"]}. Use --run to build the first round.')
-            return 0
+            preview = session.preview()
+            check = preview["agreement"]
+            if args.json:
+                print(json.dumps(preview, indent=2))
+            else:
+                print(check["reason"])
+                if "witness" in check:
+                    print("  " + " -> ".join(f'{r["event"]}@{r["us"]}' for r in check["witness"]["history"]))
+                print(f'Use --run to build the first round for {session.context["law"]}.')
+            return 2 if check["state"] == "incomplete" else 0
         if not session.current or args.answer is not None:
             session.advance(args.answer, args.why, timeout=args.timeout)
         while True:
+            if args.recover and session.can_recover:
+                session.recover(timeout=args.timeout)
             if args.json:
                 print(json.dumps(session.current, indent=2))
                 break

@@ -106,6 +106,11 @@ One sample after disarming can rule out a state update and narrow two
 deadlines. Grap distinguishes all 539 programs in the sparse timer example
 in nine or ten answers, then finds a smallest set of answers to keep.
 
+**Recover from an unexpected answer** with [`--joint` and `--recover`](docs/recovery.md).
+An answer outside every prediction can reveal a missing controller
+structure. Grap searches again, checks for contradictory requirements and
+can isolate the histories that its controller models cannot express.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

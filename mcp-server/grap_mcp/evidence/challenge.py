@@ -118,7 +118,10 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
     if type(adequacy_depth) is not int or not 1 <= adequacy_depth <= 5:
         raise ValueError("adequacy depth must be between 1 and 5")
     if interview is not None:
-        adequacy = True
+        # A joint recovery needs the same scoped proofs. Its own selector
+        # considers all compatible timings and measures the next question.
+        prove = True
+        adequacy = interview.get("ask", True)
     if synthesis_limit is None:
         synthesis_limit = 8 if adequacy else 2
     if type(synthesis_limit) is not int or not 1 <= synthesis_limit <= 8:

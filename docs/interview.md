@@ -41,6 +41,12 @@ python scripts/interview.py @inputs --interactive --run
 
 The first command validates the inputs without running Cargo. On a
 fresh session, the second builds the first round and asks a question.
+
+The preview also [checks the library tables for disagreements](recovery.md#find-a-contradiction-before-running-cargo).
+It follows cycles beyond the test depths. In a saved `no_design` round,
+inspect `cause` and `agreement` for the difference between a contradictory
+history, a limitation of the controller grammar and a bounded search
+that found no passing implementation.
 Only use `--run` on trusted projects. Cargo and the compiled tests run
 with your permissions, including calls outside the declared sequences.
 

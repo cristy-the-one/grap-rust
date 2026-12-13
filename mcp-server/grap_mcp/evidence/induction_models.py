@@ -26,13 +26,17 @@ def snapshot(session, number, timeout):
     """Reconstruct the original verification inputs without executing Cargo."""
     row = session.rounds[number - 1]
     folder = session.root / row["folder"]
-    root = folder / "check"
+    return checked_suite(session, folder / "check", folder / "laws.json", timeout)
+
+
+def checked_suite(session, root, rules, timeout):
+    """Bind a saved synthesis report to the project, profile, laws and test source."""
     report = json.loads((root / "challenge.json").read_bytes(), object_pairs_hook=_unique)
     raw = (root / "evidence/report.json").read_bytes()
     if digest(raw) != report["evidence_sha256"]:
         raise ValueError("the original build report changed")
     lock = json.loads(raw)["lock_sha256"]
-    suite, refs = load_suite(session, folder / "laws.json", root / "evidence", timeout, lock)
+    suite, refs = load_suite(session, rules, root / "evidence", timeout, lock)
     if (report["revision"] != session.project.revision or report["profile"]["sha256"] != refs["profile"]["sha256"]
             or report["rules"] != refs["rules"] or report["source_sha256"] != digest(suite.source)):
         raise ValueError("the interview snapshot differs from the selected inputs")
@@ -105,6 +109,15 @@ def library_models(suite, method):
 
 
 def certified(session, number, suite, report):
+    documents, models, layout, path = checked_candidates(session, suite, report)
+    expected = {d["rank"]: d["sha256"] for d in session.rounds[number - 1]["designs"]}
+    if not expected or expected != {rank: doc["source_sha256"] for rank, doc in documents.items()}:
+        raise ValueError("missing or changed certified designs")
+    return documents, models, layout, path
+
+
+def checked_candidates(session, suite, report):
+    """Recheck every published implementation before using it as a new search space."""
     data, = report["synthesis"]
     project = session.project
     key = session.context["law"]
@@ -115,7 +128,6 @@ def certified(session, number, suite, report):
     path = project.functions[method]["path"]
     if data["function"] != method or data["path"] != path or set(models) != set(data["laws"]):
         raise ValueError("different method or law set in the selected round")
-    expected = {d["rank"]: d["sha256"] for d in session.rounds[number - 1]["designs"]}
     documents = {}
     for plan in data["candidates"]:
         if plan["state"] != "verified":
@@ -127,8 +139,6 @@ def certified(session, number, suite, report):
                 base + "implementation.rs", base + "verified.patch", base + "certificate.json"):
             raise ValueError("unexpected path in interview certificate")
         documents[rank] = adequacy._recheck(suite, project, report, data, plan)
-    if not expected or expected != {rank: doc["source_sha256"] for rank, doc in documents.items()}:
-        raise ValueError("missing or changed certified designs")
     return documents, models, layout, path
 
 

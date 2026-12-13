@@ -3,7 +3,7 @@
 from html import escape
 
 from .deadline_review import _links, interval
-from .interview_review import _CSS, exclusion, label, word
+from .interview_review import _CSS, disagreement, exclusion, gap_cases, label, word
 from .review import _STYLE
 
 
@@ -55,7 +55,7 @@ def _prompt(row):
            f'<p class="sub"><code>--answer {row["key"]}=exclude</code> · {escape(exclusion(q))}</p></section>')
 
 
-def _table(row):
+def _table(row, recovered):
     choices = row.get("question", {}).get("choices", [])
     plans = {p["structure"]: p for p in row["designs"]}
     yield ('<h2>Which structures survive?</h2><section><div class="scroll"><table><thead>'
@@ -80,14 +80,45 @@ def _table(row):
                 yield (f'<td class="{style}">{escape(timing or "Fixed")}'
                        f'<small>{n} {"program" if n == 1 else "programs"}</small></td>')
         yield '</tr>'
+    origin = "the recovery search" if recovered else "the source round"
     yield ('</tbody></table></div><p class="sub">Each program combines one structure and one assignment of '
-           'integer cutoffs. Ranks come from the source round. Only the endpoint programs are built here.</p>'
+           f'integer cutoffs. Ranks come from {origin}. Only the endpoint programs are built here.</p>'
            '</section>')
+
+
+def _recovery(row, previous):
+    search = row["recovery"]
+    answer = previous[-1]["decision"]
+    prompt = word(previous[-2]["question"])
+    yield ('<section class="info"><h3>Searching beyond the original controllers</h3>'
+           f'<p>Requiring <strong>{answer["value"]}</strong> on <code>{escape(prompt)}</code> '
+           f'eliminated all {search["rejected"]} remaining programs. '
+           'Grap kept every accepted history and exclusion.</p>')
+    if search["agreement"]["state"] == "consistent":
+        yield (f'<p>The tables agree on their shared inputs. The search found {search["fits"]} initial fits, '
+               f'tried {search["tried"]} and certified {len(search["sources"])}.</p>')
+    yield ('<div class="links"><a href="check/search/review.html#synthesis">Synthesis and Rust checks</a>'
+           '<a href="check/search/challenge.json">Search record</a></div>')
+    if search["sources"]:
+        yield '<details><summary>New structure numbers and proofs</summary><div class="links">'
+        for item in search["sources"]:
+            yield (f'<a href="check/search/evidence/{escape(item["certificate"])}">'
+                   f'#{item["rank"]} · candidate {item["candidate"]}</a>')
+        yield '</div></details>'
+    yield '</section>'
+    yield disagreement(search["agreement"])
+    if "core" in search:
+        yield from gap_cases(search["core"])
 
 
 def _history(rows):
     yield '<h2>Decisions</h2>'
     for before, after in reversed(list(zip(rows, rows[1:]))):
+        if "recovery" in after:
+            yield (f'<div class="case"><a href="../round-{after["number"]:03d}/index.html">'
+                   f'Recovery in round {after["number"]}</a> · {after["remaining"]} programs '
+                   'after a new search with the same laws</div>')
+            continue
         q, answer = before["question"], after["decision"]
         changed = {f["rank"] for f in before["structures"]} - {f["rank"] for f in after["structures"]}
         dropped = ", ".join(f"#{i}" for i in sorted(changed))
@@ -104,7 +135,8 @@ def render_joint(previous, row):
     ctx = row["context"]
     titles = dict(asking="What should the final event return?", resolved="One program remains",
                   unresolved="Several programs still agree", conflict="No program fits the answer",
-                  capacity="Suite limit reached")
+                  capacity="Suite limit reached", contradiction="Two requirements disagree",
+                  model_gap="The controller grammar is too limited", no_design="No certified design found")
     parts = ['<!doctype html><html lang="en"><meta charset="utf-8">',
              '<meta name="viewport" content="width=device-width,initial-scale=1">',
              '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">',
@@ -112,6 +144,9 @@ def render_joint(previous, row):
              f'<div class="kicker">Grap · Structure and timing · Round {row["number"]}</div>',
              f'<h1>{titles[row["state"]]}</h1><div class="mono">{escape(row["function"])} · '
              f'Source round {ctx["origin"]} · {row["remaining"]} remaining</div></header>']
+    recovered = any("recovery" in r for r in [*previous, row])
+    if "recovery" in row:
+        parts.extend(_recovery(row, previous))
     if "question" in row:
         parts.extend(_prompt(row))
         parts.append(f'<section class="info"><strong>{escape(outlook(row))}</strong>')
@@ -122,12 +157,18 @@ def render_joint(previous, row):
         parts.append('</section>')
     else:
         parts.append(f'<section>{escape(row["reason"])}</section>')
+        if row["state"] == "conflict":
+            parts.append('<section>Use <code>--recover --run</code> on this joint interview to search for '
+                         'new controllers that satisfy the full set of answers.</section>')
     if row["structures"]:
-        parts.extend(_table(row))
+        parts.extend(_table(row, recovered))
     if "basis" in row:
         numbers = ", ".join(map(str, row["basis"]["answers"]))
+        scope = ("The compact suite retains all laws through the last recovery. These additional answers "
+                 "isolate one program among the recovered candidates." if recovered else
+                 "These answers isolate the same program among the starting candidates.")
         parts.append(f'<section><h3>Smallest sufficient answer set · {numbers}</h3>'
-                     '<p>These answers isolate the same program among the starting candidates. '
+                     f'<p>{scope} '
                      'Keep the full history for other implementations.</p><div class="links">'
                      '<a href="check/basis/laws.json">Compact laws</a>'
                      '<a href="check/basis/evidence/design-1/certificate.json">Certificate</a>'
