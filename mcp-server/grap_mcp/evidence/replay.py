@@ -7,8 +7,8 @@ from hashlib import sha256
 import json
 import re
 
-from .temporal import SCHEMAS, replay, unsigned
-from .temporal_source import inspect_assertions
+from .temporal import SCHEMAS, replay, schema_for, unsigned
+from .temporal_source import causal_sites, inspect_assertions
 
 
 def _unique(items):
@@ -50,6 +50,9 @@ def load_rules(path, *, archive):
         if not isinstance(check, dict) or _text(check.get("kind")) not in SCHEMAS:
             raise ValueError("unknown temporal monitor")
         fields = "id requirement kind claim"
+        if "ordering" in check:
+            schema_for(check)
+            fields += " ordering"
         if archive:
             fields += " text_sha256"
             if not re.fullmatch("[0-9a-f]{64}", _text(check.get("text_sha256"))):
@@ -77,12 +80,19 @@ def _read_events(path, rules, verification):
         raise ValueError("expected a non-empty list of event streams")
     streams, ids = defaultdict(list), set()
     for stream in doc["streams"]:
-        fields = "id check lost end_us events"
+        if not isinstance(stream, dict) or _text(stream.get("check")) not in rules["checks"]:
+            raise ValueError("unknown check in capture")
+        is_causal = rules["checks"][stream["check"]].get("ordering") == "causal"
+        fields = "id check lost events " + ("ordering" if is_causal else "end_us")
         if verification:
             fields += " run attempt case"
         _fields(stream, fields)
-        if not unsigned(stream["end_us"]) or not unsigned(stream["lost"]) or not isinstance(stream["events"], list):
-            raise ValueError("expected an event list, end_us and lost count")
+        if is_causal and stream["ordering"] != "causal":
+            raise ValueError("expected a causal stream")
+        if not is_causal and not unsigned(stream["end_us"]):
+            raise ValueError("invalid end_us")
+        if not unsigned(stream["lost"]) or not isinstance(stream["events"], list):
+            raise ValueError("expected an event list and lost count")
         if verification:
             _text(stream["case"])
             for key in ("run", "attempt"):
@@ -92,8 +102,6 @@ def _read_events(path, rules, verification):
         if ident in ids:
             raise ValueError(f"duplicate stream {ident}")
         ids.add(ident)
-        if _text(stream["check"]) not in rules["checks"]:
-            raise ValueError(f"unknown check {stream['check']}")
         streams[stream["check"]].append(stream)
     return _text(doc["revision"]), streams, source
 
@@ -174,12 +182,14 @@ def review_temporal(rules, *, verification=None, events=None, requirement=None, 
                 row["implementation_references"] = trace["implementation_references"]
                 index = _case_index(trace)
                 row["assertions"] = inspect_assertions(trace, verification.artifacts, functions)
+                if any(c.get("ordering") == "causal" for c in checks):
+                    row["causal_sites"] = list(causal_sites(trace, verification.artifacts, functions))
                 row["linked_tests"] = len(trace["definitions"])
                 row["origins"] = dict(Counter(case["origin"] for cases in index.values() for case in cases))
         for rule in checks:
-            kind = rule["kind"]
+            schema = schema_for(rule)
             check = dict(rule, schema={name: {k: t.__name__ for k, t in fields.items()}
-                                      for name, fields in SCHEMAS[kind].items()}, streams=[])
+                                      for name, fields in schema.items()}, streams=[])
             if error or verification is not None and rule["text_sha256"] != digest:
                 check.update(state="inconclusive", reason=error or "Requirement text changed. Review the rule.")
             else:

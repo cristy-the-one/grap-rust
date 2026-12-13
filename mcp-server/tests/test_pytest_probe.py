@@ -81,12 +81,12 @@ def prepare(tmp_path, text="Respect the delay.", source=TEST):
     return plan, files, profile
 
 
-def collect(tmp_path, mode, **settings):
+def collect(tmp_path, mode, source=TEST, **settings):
     env = dict(os.environ, GITHUB_SHA="aabb", GITHUB_RUN_ID="88", GITHUB_RUN_ATTEMPT="1",
                GRAP_TRACE=str(tmp_path / "capture.json"), GRAP_SLEEP_LOGS="complete-monotonic",
                SYNTHETIC=mode, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
     env.update(settings)
-    (tmp_path / "test_delay.py").write_bytes((TEST + ("\n# edit" if mode == "changed" else "")).encode())
+    (tmp_path / "test_delay.py").write_bytes((source + ("\n# edit" if mode == "changed" else "")).encode())
     return subprocess.run([sys.executable, "-m", "pytest", "-p", "grap_probe", "test_delay.py", "-q"],
                           cwd=tmp_path, env=env, capture_output=True, text=True)
 
@@ -129,3 +129,95 @@ def test_stale_rule_and_incompatible_fixture_are_not_instrumented(tmp_path):
     assert stale["summary"] == {"blocked": 1} and not stale["outputs"]
     unmatched, _, _ = prepare(tmp_path, source=TEST.replace("logs_info_level", "other"))
     assert unmatched["summary"] == {"review": 1} and not unmatched["outputs"]
+
+
+WORKERS = '''
+import os
+from types import SimpleNamespace
+import pytest
+
+def add_test_properties(**kwargs):
+    return lambda fn: fn
+
+class Logs(list):
+    def get_logs(self, field, value=None, pattern=None):
+        if pattern:
+            return Logs(e for e in self if e.id.startswith(pattern[:-1]))
+        return Logs(e for e in self if getattr(e, field, None) == value or value is None)
+
+class TestWorkers:
+    @pytest.fixture
+    def non_blocking_sleep_tasks(self):
+        return [{"id": "non_blocking_sleep_1"}]
+
+    @pytest.fixture
+    def non_sleep_tasks(self):
+        return ["non_sleep_1"]
+
+    @pytest.fixture
+    def test_config(self):
+        return {}
+
+    @pytest.fixture
+    def logs_info_level(self):
+        mode = os.getenv("SYNTHETIC")
+        worker = None if mode == "invalid" else 7
+        yield Logs([
+            SimpleNamespace(id="non_blocking_sleep_1", location="begin", thread_id=worker),
+            SimpleNamespace(id="non_sleep_1", thread_id=worker),
+            SimpleNamespace(id="non_blocking_sleep_1", location="end", thread_id=worker),
+            SimpleNamespace(id="send_task", data=0, thread_id=7),
+            SimpleNamespace(id="send_task", data=1, thread_id=7),
+            SimpleNamespace(id="receive_task", data=int(mode == "fault"), thread_id=8),
+            SimpleNamespace(id="receive_task", data=1, thread_id=8),
+        ])
+
+    @add_test_properties(partially_verifies=["T1"])
+    def test_coworker(self, non_blocking_sleep_tasks, non_sleep_tasks, logs_info_level):
+        assert len(logs_info_level.get_logs(field="id", pattern="non_blocking_sleep*")) == 2
+        assert len(logs_info_level.get_logs(field="id", pattern="non_sleep*")) == 1
+
+    @add_test_properties(partially_verifies=["T1"])
+    def test_delivery(self, test_config, logs_info_level):
+        sent = logs_info_level.get_logs("id", value="send_task").get_logs("data")
+        received = logs_info_level.get_logs("id", value="receive_task").get_logs("data")
+        for a, b in zip(sent, received):
+            assert a.data == b.data
+'''
+
+
+@pytest.mark.parametrize("mode,channel", [("fault", "violated"), ("normal", "inconclusive"),
+                                           ("invalid", None), ("unconfirmed", None)])
+def test_worker_collectors_and_case_attribution(tmp_path, mode, channel):
+    rules = [dict(id=kind, kind=kind, requirement="T1", ordering="causal", claim="check",
+                  text_sha256=sha256(b"Tasks.").hexdigest()) for kind in ("progress", "fifo", "ownership")]
+    profile = tmp_path / "workers.json"
+    profile.write_text(json.dumps(dict(version=1, project="demo", checks=rules)))
+    files = [artifact("req.rst", "requirement_source", ".. comp_req:: Activity\n   :id: T1\n\n   Tasks."),
+             artifact("test_delay.py", "test_definition", WORKERS)]
+    data = archive(tmp_path / "source.zip", files)
+    plan, output = generate(data, profile, TEMPLATES)
+    assert plan["summary"] == {"instrument": 2, "review": 1}
+    (tmp_path / "grap_probe.py").write_bytes(output["grap_probe.py"])
+    result = collect(tmp_path, mode, source=WORKERS, GRAP_SLEEP_LOGS="",
+                     GRAP_WORKER_LOGS="complete-ordered" if mode != "unconfirmed" else "")
+    trace = tmp_path / "capture.json"
+    if not channel:
+        assert result.returncode == 4 and not trace.exists()
+        return
+    assert result.returncode == int(mode == "fault"), result.stdout + result.stderr
+    streams = json.loads(trace.read_bytes())["streams"]
+    assert len(streams) == 2
+    fifo = next(s for s in streams if s["check"] == "fifo")
+    assert [(e["worker"], e["seq"]) for e in fifo["events"]] == [("7", 1), ("7", 2), ("8", 1), ("8", 2)]
+    status = "FAILED" if mode == "fault" else "PASSED"
+    log = ("python -m pytest\ntest_delay.py::TestWorkers::test_coworker PASSED\n"
+           f"test_delay.py::TestWorkers::test_delivery {status}")
+    new = archive(tmp_path / "new.zip", files + [api(88), artifact("job.log", "ci_job_log", log, 88)])
+    follow, _ = generate(new, profile, TEMPLATES, events=trace, run_id=88)
+    assert [c["state"] for c in follow["checks"]] == ["observed", channel, "no_capture"]
+    fifo["attempt"] = 2
+    trace.write_text(json.dumps(dict(version=1, project="demo", revision="aabb", streams=[fifo])))
+    wrong, _ = generate(new, profile, TEMPLATES, events=trace, run_id=88)
+    assert wrong["checks"][1]["state"] == "inconclusive"
+    assert "linked case" in wrong["checks"][1]["finding"]

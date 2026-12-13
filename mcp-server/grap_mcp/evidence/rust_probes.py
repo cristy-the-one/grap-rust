@@ -6,7 +6,7 @@ from collections import defaultdict
 import json
 import re
 
-from .temporal import SCHEMAS
+from .temporal import schema_for
 
 
 def _markers(lines, start):
@@ -87,7 +87,9 @@ def _call(index, site, sources, fields):
 
 
 def _match(check, sites, path):
-    key, schema = check["requirement"], SCHEMAS[check["kind"]]
+    key = check["requirement"]
+    concurrent = check.get("ordering") == "causal"
+    schema = schema_for(check)
     selected = []
     for event, fields in schema.items():
         candidates = [s for s in sites if key in s["links"] and s["event"] == event]
@@ -103,6 +105,11 @@ def _match(check, sites, path):
                 check["issues"].append(f"{entry['function']} at line {entry['line']}. {issue}")
             else:
                 selected.append((site, sources, fields))
+    if concurrent:
+        if any("now_us" in s["parameters"] for s, _, _ in selected):
+            check["issues"].append("Causal probes require worker order without a logical clock argument.")
+        check["clock"] = "worker sequence"
+        return selected
     if len({s["owner"] for s, _, _ in selected}) > 1:
         check["issues"].append("Events span different owners. Confirm a single controller context.")
     clocks = {"now_us" if "now_us" in s["parameters"] else "Instant" for s, _, _ in selected}
@@ -117,14 +124,15 @@ def _metadata(plan, streams):
     # JSON inside ASCII Rust string literals. Never insert profile text as code.
     header = json.dumps(dict(version=1, project=plan["project"], revision=plan["revision"]))[:-1]
     header += ',"streams":['
-    literals = [f"({json.dumps(json.dumps(key))}, {str(logical).lower()})" for key, logical in streams]
+    modes = {"Instant": "Host", "now_us": "Logical", "worker sequence": "Causal"}
+    literals = [f"({json.dumps(json.dumps(key))}, Mode::{modes[clock]})" for key, clock in streams]
     return (f"const HEADER: &str = {json.dumps(header)};\n"
-            f"    const CHECKS: &[(&str, bool)] = &[{', '.join(literals)}];")
+            f"    const CHECKS: &[(&str, Mode)] = &[{', '.join(literals)}];")
 
 
 def _queue(check, sites, path):
     """Prefer explicit boundaries. Otherwise try one non-escaping local VecDeque."""
-    if check["kind"] != "fifo":
+    if check["kind"] != "fifo" or check.get("ordering") == "causal":
         return None
     key = check["requirement"]
     linked = [s for s in sites if key in s["links"]]
@@ -184,7 +192,7 @@ def instrument_rust(plan, raw, path, template):
         for site, sources, fields in selected:
             call = _call(len(streams), site, sources, fields)
             edits[site["entry"], site["exit"], site["result"] != "()"].append(call)
-        streams.append((check["id"], check["clock"] == "now_us"))
+        streams.append((check["id"], check["clock"]))
     if not streams:
         return {}
     edits[mains[0]["entry"], mains[0]["exit"], False].insert(

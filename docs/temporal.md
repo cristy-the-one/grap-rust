@@ -9,6 +9,9 @@ If you have source code but no recording, [generate a probe plan](instrumentatio
 The planner uses the same profile and can replay a previous capture before
 choosing which observations to collect.
 
+For concurrent execution, [causal replay](causal.md) uses worker-local order
+and explicit synchronization. A profile can include both kinds of check.
+
 ## Start with the 300 ms heartbeat
 
 From the repository root in PowerShell, use Python 3.11 or newer. Standalone
@@ -61,7 +64,9 @@ For archive use also pin `text_sha256` to the normalized requirement body return
 by [discovery](evidence.md#discover-candidate-checks).
 
 An event file has `version` 1, matching `project`, a `revision` string and a
-non-empty `streams` list. Give every stream a unique `id`, the target `check`
+non-empty `streams` list. The following contract covers **timed** checks.
+For `"ordering": "causal"`, use the [worker event fields](causal.md#capture-contract).
+Give every timed stream a unique `id`, the target `check`
 ID, an integer `lost` count, an inclusive `end_us` and an `events` list.
 Keep one clock, queue, pool or scheduler context per stream. Streams never
 share pending requests, queue entries, task bindings or capacity. To evaluate

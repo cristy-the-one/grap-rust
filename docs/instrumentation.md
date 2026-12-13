@@ -96,13 +96,16 @@ to insert code. Review the proposed bindings before compiling trusted code.
   `String` or `&str`. Direct push and pop at either end, `len` and `is_empty`
   are supported. Aliases, macros after creation and untracked operations
   block this automatic rewrite. A second activation invalidates the stream.
-* **Clock** comes from `now_us: u64` on every typed boundary, or from
+* **Timed checks** use `now_us: u64` on every typed boundary, or
   `Instant` if that parameter is absent throughout. The logical clock ends
   at the final sample. Include a later observation to establish that a
   pending request missed a deadline. The host clock ends on return from
   `main`. Probe overhead can affect timing.
-* **Scope** is a single-file, single-threaded standard-library binary with
-  one synchronous `fn main()` returning unit. Use one controller instance per
+* **Causal checks** accept multiple workers. The recorder assigns each
+  thread its own sequence. Bind the real synchronization calls and join
+  the workers before returning. See the [concurrent example](causal.md).
+* **Scope** is a single-file standard-library binary with one synchronous
+  `fn main()` returning unit. Use one controller instance per
   check and ensure all relevant events go through the selected boundaries.
   The parser cannot resolve types or prove the meaning of an application
   method. Trait methods, nested modules and macro-generated items are outside
@@ -110,8 +113,9 @@ to insert code. Review the proposed bindings before compiling trusted code.
 * **Integrity** is scoped to the original source SHA-256. A changed byte
   prevents an old recording from closing a new plan. The recorder writes
   to a new file on normal return. A panic escaping `main`, process abort
-  or `process::exit` can leave no trace. Cross-thread events, clock reversal,
-  invalid values and a full buffer (4 MiB threshold per stream) mark loss.
+  or `process::exit` can leave no trace. Timed checks mark events from
+  other threads and clock reversal as loss. Both modes mark loss for
+  invalid values and a full buffer (4 MiB threshold per stream).
   Replay treats a stream with loss as inconclusive.
 
 ## Plan a fresh Kyron capture
@@ -165,6 +169,7 @@ An absent event may simply mean a branch never ran.
 |---|---|
 | `instrument` | Review the generated collector and record a new run. |
 | `review` | The planner cannot bind a complete collector. Inspect the listed source references and missing measurements. |
+| `link` | Two observations are unordered. Trace the synchronization between the named endpoints if one exists. |
 | `blocked` | The pinned requirement is absent or changed. Review the interpretation first. |
 | `exercise` | A valid capture did not exercise the required path. Adjust the test stimulus. |
 | `investigate` | Replay already has a counterexample. Inspect the witness. |

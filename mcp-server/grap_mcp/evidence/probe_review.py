@@ -6,6 +6,7 @@ from .review import _STYLE, _link
 
 
 _LABELS = {"instrument": "Collector ready", "review": "Needs binding", "exercise": "Exercise again",
+           "link": "Trace a handoff",
            "investigate": "Investigate", "blocked": "Check requirement", "observed": "Observed"}
 
 
@@ -50,13 +51,16 @@ def _article(check):
 
 def render_plan(plan):
     archive = plan["scope"] == "archive"
-    note = ("Run the pytest collector on a new attempt after confirming the log clock and completeness. "
+    note = ("Run the pytest collector on a new attempt after confirming log order and completeness. "
             "Historical test counts provide context only." if archive else
-            "Review event meanings and clock units before compiling the copy. Use one controller per stream.")
+            "Review event meanings before compiling the copy. Join all recorded workers before main returns.")
     checks = plan["checks"]
+    if plan["summary"].get("link"):
+        note = ("Identify the channel, scheduling signal or other synchronization behind the missing paths. "
+                "Only record a handoff if it actually happened.")
     stats = [(len(checks), "Checks"), (sum(c["state"] == "no_capture" for c in checks), "Without capture"),
              (plan["summary"].get("instrument", 0), "Ready to record"),
-             (plan["summary"].get("review", 0), "Need binding")]
+             (plan["summary"].get("review", 0) + plan["summary"].get("link", 0), "Need binding")]
     cards = "".join(f"<div><strong>{count}</strong>{label}</div>" for count, label in stats)
     run = f' · Run {plan["run_id"]}' if plan["run_id"] else ""
     return f"""<!doctype html>

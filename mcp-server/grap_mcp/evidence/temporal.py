@@ -1,12 +1,14 @@
-"""Replay a single ordered, lossless event stream against one finite-trace rule.
+"""Replay a timed or causally ordered event stream against one finite-trace rule.
 
-Events share a monotonic microsecond clock. Sequence numbers break ties.
-All monitor state lives inside one replay. Nothing here imports a graph or CI.
+Timed events share a monotonic microsecond clock. Sequence numbers break ties.
+All monitor state lives inside one replay, independent of the archive and CI.
 """
 
 from __future__ import annotations
 
 from collections import Counter, deque
+
+from . import causal
 
 # Each schema is also the acquisition contract displayed by the offline review.
 _SLEEP = {"sleep": {"task": str, "duration_us": int}, "wake": {"task": str}}
@@ -25,6 +27,14 @@ SCHEMAS = {
              "release": {"task": str}},
     "overflow": {"spawn": {"local_full": bool, "global_full": bool, "result": str}},
 }
+
+
+def schema_for(rule):
+    if "ordering" not in rule:
+        return SCHEMAS[rule["kind"]]
+    if rule["ordering"] != "causal":
+        raise ValueError("the only explicit ordering supported is causal")
+    return causal.schema(rule["kind"])
 
 
 def unsigned(value):
@@ -274,6 +284,12 @@ def _overflow(events):
 
 def replay(rule, stream):
     """Return bounded witnesses, retaining totals and the worst timing margin."""
+    if "ordering" in rule or "ordering" in stream:
+        if rule.get("ordering") != "causal" or stream.get("ordering") != "causal" or "end_us" in stream:
+            raise ValueError("causal replay requires matching rule and stream ordering without end_us")
+        if not unsigned(stream["lost"]) or not isinstance(stream["events"], list):
+            raise ValueError("expected an event list and lost count")
+        return causal.replay(rule, stream)
     kind = rule["kind"]
     events = _events(kind, stream)
     if stream["lost"]:

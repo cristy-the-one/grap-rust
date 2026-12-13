@@ -26,6 +26,14 @@ border-top:1px solid #dfe6ea;padding:6px 0}
 .sample{margin:8px 0;padding:6px 12px;border-radius:6px;background:#f3f6f7}
 .sample.violated{background:#ffe5e1}
 .sample.observed{background:#ebf6f1}
+.chain{width:100%;border-spacing:0;font-size:14px;table-layout:fixed;margin:10px 0}
+.chain td,.chain th{padding:6px 9px;border-bottom:1px solid #dfe6ea;text-align:left;background:#ffffffb8}
+.chain th{color:#405668;font-size:12px;background:#e5edf1}
+.chain td:first-child{color:#506575}.chain tr.handoff td{background:#d6edfa;color:#164c6d}
+.chain tr.unlinked td{background:#ffefcf;color:#773c04;border-top:2px dashed #bb7324}
+.chain tr.start:not(:first-child) td{border-top:3px solid #cad7df}
+.chain code{font-size:13px}.chain strong{color:#16455d}
+@media(max-width:600px){.chain td,.chain th{padding:5px 3px}.chain,.chain code{font-size:12px}}
 .event time{font-variant-numeric:tabular-nums}
 #focus:checked~details.observed{display:none}
 @media(max-width:600px){.event{grid-template-columns:32px 80px 1fr;font-size:12px}}
@@ -38,6 +46,40 @@ def _counts(counts):
 
 def _fields(event):
     return ", ".join(f"{k}={v}" for k, v in event.items() if k not in ("seq", "us", "event"))
+
+
+_RELATIONS = {"start": "Start", "program": "Worker order", "handoff": "Handoff", "unlinked": "No recorded path"}
+
+
+def _chain(witness):
+    """Split independent paths at a fresh start, e.g. binding and worker registration."""
+    events = witness["events"]
+    previous = None
+    for edge in witness["edges"]:
+        if edge["from"] != previous:
+            yield "start", events[edge["from"]]
+        previous = edge["to"]
+        yield edge["kind"], events[previous]
+    if previous is None:
+        for event in events:
+            yield "start", event
+
+
+def _event_name(event):
+    extra = next((f" · {event[k]}" for k in ("owner", "token", "item") if k in event), "")
+    return event["event"] + extra
+
+
+def _render_chain(witness):
+    if not witness["events"]:
+        return
+    yield ('<table class="chain"><thead><tr><th>Evidence</th><th>Worker · sequence</th>'
+           '<th>Task</th><th>Event</th></tr></thead><tbody>')
+    for kind, e in _chain(witness):
+        yield (f'<tr class="{kind}"><td>{_RELATIONS[kind]}</td>'
+               f'<td><code>{escape(e["worker"])} · #{e["seq"]}</code></td>'
+               f'<td>{escape(e["task"])}</td><td><strong>{escape(_event_name(e))}</strong></td></tr>')
+    yield "</tbody></table>"
 
 
 def display_temporal(data):
@@ -61,12 +103,22 @@ def display_temporal(data):
                     print(f"      {stream['case']}  {case['status']}  {case['origin']}  {case['link']}")
                 for w in stream.get("witnesses", []):
                     print(f"      {w['message']}")
+                    if "edges" in w:
+                        for relation, e in _chain(w):
+                            print(f"        {_RELATIONS[relation]:17} {e['worker']} #{e['seq']}  "
+                                  f"{e['task']}  {_event_name(e)}")
+                        continue
                     for event in w["events"]:
                         print(f"        #{event['seq']}  {event['us']} us  {event['event']}  {_fields(event)}")
 
 
 def _stream(stream):
-    yield f'<p class="mono">{escape(stream["id"])} · {_LABELS[stream["state"]]} · through {stream["end_us"]} µs</p>'
+    if stream.get("ordering") == "causal":
+        scope = (f'{stream["workers"]} workers · {stream["handoffs"]} handoffs'
+                 if "workers" in stream else "Causal stream")
+    else:
+        scope = f'through {stream["end_us"]} µs'
+    yield f'<p class="mono">{escape(stream["id"])} · {_LABELS[stream["state"]]} · {scope}</p>'
     if "case" in stream:
         yield f'<small>{stream["run"]}/{stream["attempt"]} · {escape(stream["case"])}</small>'
         for case in stream["matches"]:
@@ -76,6 +128,10 @@ def _stream(stream):
         yield f'<p>{escape(stream["reason"])}</p>'
     for w in stream.get("witnesses", []):
         yield f'<div class="sample {w["state"]}"><p><strong>{_LABELS[w["state"]]}</strong> · {escape(w["message"])}</p>'
+        if "edges" in w:
+            yield from _render_chain(w)
+            yield "</div>"
+            continue
         for event in w["events"]:
             yield f"""<div class="event mono"><span>#{event["seq"]}</span><time>{event["us"]:,} µs</time>
 <span><strong>{escape(event["event"])}</strong> &nbsp;{escape(_fields(event))}</span></div>"""
@@ -107,7 +163,8 @@ def _priority(row):
 
 def render_temporal(data):
     rows, counts = data["temporal"], data["summary"]
-    title = escape(data["project"]) + " / Temporal review"
+    causal = any(c.get("ordering") == "causal" for row in rows for c in row["checks"])
+    title = escape(data["project"]) + (" / Causal review" if causal else " / Temporal review")
     archive = data["scope"] == "archive"
     scope = "local capture"
     if archive:
@@ -115,13 +172,16 @@ def render_temporal(data):
     description = ("Assertions show what linked tests compare. Only a separate, matched event capture can "
                    "establish a replay result." if archive else
                    "Each stream has its own monotonic clock. The rows below show the events behind each verdict.")
+    if causal:
+        description = ("Causal checks follow each worker’s sequence and matched release/acquire tokens. "
+                       "A missing path leaves the relative order unresolved.")
     total = sum(counts.values())
     observed, violations = counts.get("observed", 0), counts.get("violated", 0)
     yield f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>{title}</title><style>{_STYLE}{_CSS}</style></head><body><main>
-<header><div class="kicker">grap &nbsp; / &nbsp; Sequence and timing</div>
+<header><div class="kicker">grap &nbsp; / &nbsp; {"Concurrent execution" if causal else "Sequence and timing"}</div>
 <h1>{title}</h1><p class="mono">{escape(data["revision"])} &nbsp; · &nbsp; {scope}</p>
 <p>{description}</p></header>
 <div class="stats"><div><strong>{total}</strong>Checks</div>
@@ -159,9 +219,11 @@ def render_temporal(data):
             for stream in check["streams"]:
                 yield from _stream(stream)
             if not check["streams"]:
+                if check.get("ordering") == "causal":
+                    yield "<p>Capture the worker ID and local sequence number with every event.</p>"
                 for event, fields in check["schema"].items():
                     desc = ", ".join(f"{k} ({v})" for k, v in fields.items())
                     yield f'<p class="mono">{event} &nbsp; {escape(desc)}</p>'
             yield "</article>"
         yield "</section></details>"
-    yield f'<footer>Rules from {escape(data["profile"]["path"])}. Event times use microseconds. The JSON report includes file hashes. Observations apply only to the supplied intervals.</footer></main></body></html>'
+    yield f'<footer>Rules from {escape(data["profile"]["path"])}. The JSON report includes file hashes. Observations apply only to the supplied recordings.</footer></main></body></html>'

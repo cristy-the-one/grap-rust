@@ -21,7 +21,11 @@ five faults, and review FIFO, timing, task ownership and pool recovery.
 [instrumentation guide](docs/instrumentation.md). Build an instrumented copy
 of a Rust controller, replay its warning or queue behavior, and use the result
 to decide what to record next. A verified ZIP can also produce a source-linked
-capture plan and a pytest collector for supported sleep tests.
+capture plan and a pytest collector for supported timing and concurrency tests.
+
+**Follow a task across workers** with the [causal replay guide](docs/causal.md).
+The three-thread example shows how two channel transfers establish a wrong-engine
+dispatch. Leave out one transfer and Grap identifies the missing evidence.
 
 The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
 including ranking changes and the limits of sharded text scoring.

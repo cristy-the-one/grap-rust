@@ -95,15 +95,13 @@ def _patterns(fn):
             yield from _sequence(stmt, lengths)
 
 
-def inspect_assertions(trace, artifacts, functions):
-    """The enclosing function and status are context, never a replay verdict."""
+def _linked_functions(trace, artifacts, functions):
     status = defaultdict(Counter)
     for report in trace["reports"]:
         if report["origin"] == "executed":
             for case in report["cases"]:
                 if case["link"] in ("definition", "definition+junit"):
                     status[case["family"]][case["status"]] += 1
-    findings = []
     for definition in trace["definitions"]:
         source = definition["source"]
         path = source["path"]
@@ -116,8 +114,35 @@ def inspect_assertions(trace, artifacts, functions):
         fn = functions[path].get((source["declared_by"], family.rsplit("::", 1)[1]))
         if fn is None:
             continue
+        yield fn, family, dict(status[family]), artifacts[path]
+
+
+def inspect_assertions(trace, artifacts, functions):
+    """The enclosing function and status are context, never a replay verdict."""
+    findings = []
+    for fn, family, counts, artifact in _linked_functions(trace, artifacts, functions):
         for kind, stmt, message in _patterns(fn):
             findings.append(dict(kind=kind, message=message, expression=ast.unparse(stmt.test),
-                                 source=artifacts[path].cite(line=stmt.lineno), family=family,
-                                 counts=dict(status[family])))
+                                 source=artifact.cite(line=stmt.lineno), family=family, counts=counts))
     return findings
+
+
+def causal_sites(trace, artifacts, functions):
+    """Identify fixture contracts that expose actual thread-local observations."""
+    for fn, family, counts, artifact in _linked_functions(trace, artifacts, functions):
+        args = {arg.arg for arg in fn.args.args}
+        if "logs_info_level" not in args:
+            continue
+        calls = {ast.unparse(n) for n in ast.walk(fn) if isinstance(n, ast.Call)}
+        if ({"non_blocking_sleep_tasks", "non_sleep_tasks"} <= args
+                and "logs_info_level.get_logs(field='id', pattern='non_blocking_sleep*')" in calls
+                and "logs_info_level.get_logs(field='id', pattern='non_sleep*')" in calls):
+            kind = "progress"
+        elif ("test_config" in args
+              and "logs_info_level.get_logs('id', value='send_task').get_logs('data')" in calls
+              and "logs_info_level.get_logs('id', value='receive_task')" in calls
+              and any(k in ("paired_order", "prefix_only") for k, _, _ in _patterns(fn))):
+            kind = "fifo"
+        else:
+            continue
+        yield dict(source=artifact.cite(line=fn.lineno), family=family, counts=counts, kind=kind)

@@ -25,6 +25,19 @@ _ADVICE = {
 }
 
 
+def _unlinked(streams):
+    """Keep incomparable endpoints together without guessing the direction of a missing edge."""
+    for stream in streams:
+        for witness in stream.get("witnesses", []):
+            if witness["state"] != "inconclusive":
+                continue
+            for edge in witness.get("edges", []):
+                if edge["kind"] == "unlinked":
+                    events = [witness["events"][edge[key]] for key in ("from", "to")]
+                    return dict(stream=stream["id"], endpoints=events, message=witness["message"])
+    return None
+
+
 def _check(rule):
     item = rule.copy()
     streams = item.pop("streams")
@@ -35,6 +48,8 @@ def _check(rule):
     state = item["state"]
     item.update(event_counts=dict(totals), unseen=unseen, sites=[], issues=[], action="review",
                 advice=_ADVICE[item["kind"]])
+    if item.get("ordering") == "causal":
+        item["advice"] += " Record worker-local sequences and one unique token per handoff."
     if "reason" in item:  # Missing or changed requirement text.
         item["action"] = "blocked"
         item["issues"].append(item["reason"])
@@ -48,6 +63,11 @@ def _check(rule):
         if stream["state"] == state:
             item["finding"] = stream.get("reason") or stream["witnesses"][0]["message"]
             break
+    if state == "inconclusive" and (gap := _unlinked(streams)):
+        item.update(action="link", missing_link=gap, finding=gap["message"])
+        endpoints = [f'{e["worker"]} #{e["seq"]} ({e["task"]} {e["event"]})' for e in gap["endpoints"]]
+        item["issues"].append(f'No path between {endpoints[0]} and {endpoints[1]} in {gap["stream"]}. '
+                              "Look for a real synchronization operation. Record both endpoints with a unique token.")
     return item
 
 
@@ -102,20 +122,29 @@ def _archive_probes(plan, report, verification, template):
         check["anchors"] = list(_anchors(row, verification.artifacts, cache))
         if check["action"] != "review":
             continue
-        if check["kind"] == "sleep":
-            for assertion in row["assertions"]:
-                source = assertion["source"]
-                if not _sleep_site(assertion, verification.artifacts[source["path"]]):
-                    continue
-                family = assertion["family"]
-                target = targets.setdefault(family, dict(sha256=source["sha256"], checks=[]))
-                if check["id"] in target["checks"]:
-                    continue
-                target["checks"].append(check["id"])
-                check["sites"].append(dict(source, function=family, counts=assertion["counts"],
-                                           event="sleep / wake", at="pytest call report"))
+        kind = check["kind"]
+        if kind == "sleep":
+            candidates = [s for s in row["assertions"]
+                          if _sleep_site(s, verification.artifacts[s["source"]["path"]])]
+        elif check.get("ordering") == "causal":
+            candidates = [s for s in row.get("causal_sites", []) if s["kind"] == kind]
+        else:
+            candidates = []
+        for candidate in candidates:
+            source, family = candidate["source"], candidate["family"]
+            target = targets.setdefault(family, dict(sha256=source["sha256"], checks={}))
+            if check["id"] in target["checks"]:
+                continue
+            target["checks"][check["id"]] = kind
+            roles = {"sleep": "sleep / wake", "progress": "sleep / run / wake", "fifo": "put / take"}
+            check["sites"].append(dict(source, function=family, counts=candidate["counts"],
+                                       event=roles[kind], at="pytest call report"))
         if check["sites"]:
-            check.update(action="instrument", collector="grap_probe.py", clock="per-task log timestamps")
+            check.update(action="instrument", collector="grap_probe.py",
+                         clock="per-task log timestamps" if kind == "sleep" else "worker sequence")
+            if kind != "sleep":
+                check["advice"] = ("The fixture supplies local worker order only. "
+                                   "Cross-worker dependencies need independent handoff evidence.")
         else:
             check["issues"].append("No supported collector for these linked sources. " + check["advice"])
     if not targets:
@@ -156,7 +185,7 @@ def generate(source, profile, templates, *, revision="", requirement=None, run_i
             except pygrap.GraphError as exc:
                 raise ValueError(str(exc)) from exc
             plan = _plan(report)
-            files = _archive_probes(plan, report, verification, (templates / "pytest_sleep.py").read_text("utf-8"))
+            files = _archive_probes(plan, report, verification, (templates / "pytest_collector.py").read_text("utf-8"))
     plan["summary"] = dict(Counter(c["action"] for c in plan["checks"]))
     plan["outputs"] = {name: sha256(data).hexdigest() for name, data in files.items()}
     return plan, files
