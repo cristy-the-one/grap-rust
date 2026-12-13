@@ -1,13 +1,14 @@
 """Emit an isolated private state replacement from an inferred update/output table."""
 
 import re
-
-import pygrap
+from string import Template
 
 from . import timed
 
 
 def inspect(project, function, events):
+    import pygrap
+
     path, owner, method = function.split("::")
     raw = project.files[path]
     fn = project.functions[function]
@@ -126,7 +127,7 @@ def _condition(guard, clock):
             f"(Some(__a), Some(__b)) if __a {op} __b)")
 
 
-def _hidden_arm(plan, event, clock):
+def _hidden_arm(plan, event, clock, *, save_clock=True):
     action = plan["actions"][event]
     lines = []
     uses_time = any(a["cuts"] for a in plan["actions"].values())
@@ -142,10 +143,66 @@ def _hidden_arm(plan, event, clock):
         expr = f'[{", ".join(cells)}][__band]' if len(set(cells)) > 1 else cells[0]
         lines.append(f"    {state} => {expr},")
     lines.extend(["    _ => unreachable!(),", "};", "self.phase = __next;"])
-    if uses_time:
+    if uses_time and save_clock:
         lines.append(f"self.last_event_us = {clock};")
     lines.append("__output")
     return "{\n    " + "\n    ".join(lines) + "\n}"
+
+
+_MODULE = Template("""
+pub mod candidate_$rank {
+    #[derive(Default)]
+    pub struct Controller {
+        phase: u8,
+        last_event_us: u64,
+    }
+
+    impl Controller {
+        /// Unknown events and decreasing timestamps leave state unchanged.
+        pub fn step(&mut self, event: &str, now_us: u64) -> Option<i32> {
+            if now_us < self.last_event_us {
+                return None;
+            }
+            let output = match event {
+$arms
+                _ => return None,
+            };
+            self.last_event_us = now_us;
+            Some(output)
+        }
+    }
+
+    #[test]
+    fn replay_training() {
+        let mut device = Controller::default();
+        for &(event, us, observed, reset) in super::TRAINING {
+            if reset {
+                device = Controller::default();
+            }
+            assert_eq!(device.step(event, us), Some(observed));
+        }
+    }
+}""")
+
+
+def standalone(plans, training):
+    """Render a library of hypotheses with one shared, training-only Rust replay."""
+    lines = ["//! Inferred hypotheses. Predictions outside the recording need independent evidence.",
+             "", "#[cfg(test)]", "const TRAINING: &[(&str, u64, i32, bool)] = &["]
+    for run in training:
+        for i, row in enumerate(run["steps"]):
+            event = row["event"]
+            if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", event):
+                raise ValueError("invalid event identifier")
+            lines.append(f'    ("{event}", {row["us"]}, {row["output"]}, {"true" if not i else "false"}),')
+    lines.append("];")
+    for plan in plans:
+        arms = []
+        for event in sorted(plan["actions"]):
+            expr = _hidden_arm(plan, event, "now_us", save_clock=False).replace("\n", "\n                ")
+            arms.append(f'                "{event}" => {expr}')
+        lines.append(_MODULE.substitute(rank=plan["rank"], arms="\n".join(arms)))
+    return "\n".join(lines) + "\n"
 
 
 def _arm(plan, event, clock):

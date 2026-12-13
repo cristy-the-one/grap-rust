@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from itertools import product
 
 from . import composed_fit, guarded_fit, hidden as mealy, hidden_fit, timed, timed_fit
@@ -40,23 +39,55 @@ def flags(stage):
     return {"expanded" if stage == "timed" else stage: True}
 
 
+class InputTrie:
+    """Share exact timed inputs across runs. Keep outputs out of the key.
+
+    Node IDs stay stable for source references. Breadth-first numbering
+    gives the learner the same order regardless of file and run order.
+    """
+
+    def __init__(self):
+        self.children = [{}]
+        self.outputs = [set()]
+
+    def add(self, parent, event, us, value):
+        edges = self.children[parent]
+        key = event, us
+        if key not in edges:
+            edges[key] = len(self.children)
+            self.children.append({})
+            self.outputs.append(set())
+        node = edges[key]
+        self.outputs[node].add(value)
+        return node
+
+    def ordered(self):
+        order = [0]
+        for parent, node in enumerate(order):
+            for (event, us), child in sorted(self.children[node].items()):
+                order.append(child)
+                yield child, parent, event, us
+
+    def examples(self):
+        rows = []
+        for node, parent, event, us in self.ordered():
+            values = self.outputs[node]
+            if len(values) > 1:
+                inputs = [dict(event=r["event"], us=r["us"]) for r in _history(rows, parent)]
+                inputs.append(dict(event=event, us=us))
+                return [], dict(inputs=inputs, expected=sorted(values))
+            rows.append((parent, event, us, next(iter(values))))
+        return rows, None
+
+
 def _examples(laws):
-    """Deduplicate by input alone. Model state names are never available to a controller."""
-    expected = defaultdict(set)
+    tree = InputTrie()
     for law in laws:
         for case in law["cases"]:
-            word = ()
+            parent = 0
             for row in case["steps"]:
-                word += ((row["event"], row["us"]),)
-                expected[word].add(row["expect"])
-    words = sorted(expected, key=lambda w: (len(w), w))
-    ids = {w: i for i, w in enumerate(words, 1)}
-    rows = []
-    for word in words:
-        if len(expected[word]) > 1:
-            return [], dict(inputs=[dict(event=e, us=t) for e, t in word], expected=sorted(expected[word]))
-        rows.append((ids.get(word[:-1], 0), *word[-1], next(iter(expected[word]))))
-    return rows, None
+                parent = tree.add(parent, row["event"], row["us"], row["expect"])
+    return tree.examples()
 
 
 def _history(rows, index):
@@ -165,6 +196,11 @@ def fit(laws, limit, stage):
     rows, conflict = _examples(laws)
     if conflict:
         return dict(state="conflict", conflict=conflict, candidates=[])
+    return fit_rows(rows, limit, stage)
+
+
+def fit_rows(rows, limit, stage):
+    """Fit consistent, canonically numbered prefixes from laws or recordings."""
     events = sorted({row[1] for row in rows})
     if not 1 <= len(events) <= MAX_EVENTS:
         raise ValueError(f"synthesis supports 1 to {MAX_EVENTS} distinct modeled events")

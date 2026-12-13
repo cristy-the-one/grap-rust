@@ -68,8 +68,10 @@ def record(graph, proof, digest, code, distinctions):
                 graph.add_edge(states[s], node, 1.0, edge)
                 graph.add_edge(node, states[dest], 1.0, dict(role="enters", state=dest))
 
+    pairs = []
     for i, pair in enumerate(distinctions):
         node = graph.add_node(f"{prefix} / pair {i}", "StateDistinction")
+        pairs.append(node)
         graph.add_edge(proof, node, 1.0, dict(role="distinguished_by", index=i, length=pair["length"]))
         for side, path in enumerate(pair["paths"]):
             current = INITIAL
@@ -77,3 +79,4 @@ def record(graph, proof, digest, code, distinctions):
                 current = advance(current, code["actions"][step["event"]], current[1] + step["after_us"])
             graph.add_edge(node, states[current[0]], 1.0,
                            dict(role="compares", side=side, output=path[-1]["expect"]))
+    return pairs

@@ -8,7 +8,7 @@ from itertools import combinations
 
 from . import timed
 from .state_inference import _INITIAL, _advance, _read
-from .state_machine import _MAX_US
+from .state_product import MAX_US as _MAX_US
 
 
 MAX_CELLS = 50000

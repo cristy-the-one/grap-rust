@@ -9,20 +9,28 @@ def _word(steps):
     return " ".join(f'{escape(s["event"])}+{s["after_us"]}' for s in steps) or "startup"
 
 
-def _pairs(plan):
+def pairs(plan):
+    observed = "witnesses" in plan
+    label = "observed" if observed else "required"
     yield ('<p>Delays below are relative to the preceding input, in microseconds. '
            'Read each pair from startup, then append the indicated continuation. '
-           'The last two columns give the required final outputs.</p>')
+           f'The last two columns give the {label} final outputs.</p>')
     yield ('<div class="timeline"><table><thead><tr><th>History A</th><th>History B</th>'
            '<th>Continuation</th><th>After A</th><th>After B</th></tr></thead><tbody>')
-    for item in plan["distinctions"]:
+    for i, item in enumerate(plan["distinctions"]):
         a, b = item["paths"]
         n = item["length"]
         suffix, other = _word(a[-n:]), _word(b[-n:])
         if suffix != other:
             suffix = f"A · {suffix}<br>B · {other} (same delay bands)"
-        yield (f'<tr><td>{_word(a[:-n])}</td><td>{_word(b[:-n])}</td><td>{suffix}</td>'
-               f'<td>{a[-1]["expect"]}</td><td>{b[-1]["expect"]}</td></tr>')
+        yield f'<tr><td>{_word(a[:-n])}</td><td>{_word(b[:-n])}</td><td>{suffix}</td>'
+        for side, path in enumerate((a, b)):
+            ref = ""
+            if observed:
+                row = plan["witnesses"][i][side]
+                ref = f'<br><small>{escape(row["run"])} · line {row["line"]}</small>'
+            yield f'<td>{path[-1]["expect"]}{ref}</td>'
+        yield '</tr>'
     yield '</tbody></table></div>'
 
 
@@ -74,6 +82,6 @@ def controllers(plans):
                    f'{proof["pairs"]} distinguishing pairs against the laws using {basis}.</p>')
         if plan["distinctions"]:
             yield '<details><summary>Which histories require different states?</summary>'
-            yield from _pairs(plan)
+            yield from pairs(plan)
             yield '</details>'
         yield '</details>'

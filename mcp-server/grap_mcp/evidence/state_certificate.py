@@ -4,11 +4,7 @@ from __future__ import annotations
 
 import json
 
-from . import hidden, state_inference, state_rust, timed
-from .cargo_impact import load_links
-from .cargo_laws import compile_laws
-from .cargo_project import digest, source_patch
-from .replay import _unique
+from . import hidden, state_inference, timed
 
 
 FORMAT = "grap-controller-proof-v1"
@@ -338,6 +334,10 @@ def check_separation(models, code, bound, witnesses):
 
 def check(doc, project, laws, rules_ref, profile_ref, source, patch, *, details=None):
     """Bind all library laws for this method to the program and reproduce both artifacts."""
+    # Checking observed paths alone needs neither Cargo nor the native extension.
+    from . import state_rust
+    from .cargo_project import digest, source_patch
+
     fields = ["format", "revision", "function", "profile_sha256", "rules_sha256", "source_sha256",
               "patch_sha256", "controller", "invariants"]
     if isinstance(doc, dict) and doc.get("format") == HIDDEN_FORMAT:
@@ -371,6 +371,10 @@ def check(doc, project, laws, rules_ref, profile_ref, source, patch, *, details=
 
 def check_file(project, profile, rules, certificate, *, details=None):
     """Use only the caller's inputs and fixed neighboring artifacts. Never execute project code."""
+    from .cargo_impact import load_links
+    from .cargo_laws import compile_laws
+    from .replay import _unique
+
     links, profile_ref = load_links(project, profile)
     laws, rules_ref, _ = compile_laws(project, links, rules, expand_replays=True)
     doc = json.loads(certificate.read_bytes(), object_pairs_hook=_unique)

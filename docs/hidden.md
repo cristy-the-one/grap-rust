@@ -1,5 +1,9 @@
 # Discover hidden controller states
 
+If you have timestamped measurements and no state-machine specification,
+[start with recordings](learn-traces.md). That workflow learns the same
+kind of controller and checks its predictions on separate runs.
+
 The [link watcher](../examples/link-watcher/src/lib.rs) emits a notification
 when a link is lost or restored. There is no status query. How much does it
 have to remember when two successive calls both return zero?
