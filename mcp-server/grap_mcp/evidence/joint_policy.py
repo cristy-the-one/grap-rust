@@ -81,6 +81,10 @@ def _copies_timing(code, bounds, other, alternatives):
     an unconditional copy in the rival. Matching its cutoffs must be possible
     simultaneously, with the same clock writers for every input history.
     """
+    # Equal writers can now fire on different histories. The extra lower
+    # bound requires a separate equivalence argument for guarded programs.
+    if any(timed.guards(code)) or any(timed.guards(other)):
+        return False
     for event, out in code["outputs"].items():
         matched = False
         for mode, rule in enumerate(out.get("branches", ())):

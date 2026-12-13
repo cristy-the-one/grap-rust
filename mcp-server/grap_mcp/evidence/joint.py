@@ -1,6 +1,6 @@
 """Ask one question across every certified controller and its compatible timings."""
 
-from . import joint_policy, joint_recovery, joint_search
+from . import joint_policy, joint_recovery, joint_search, timed
 from .controller_interview import ControllerInterview, _evidence, open_branch
 from .joint_review import render_joint
 
@@ -22,14 +22,20 @@ class JointSession(ControllerInterview):
 
     @property
     def can_expand(self):
-        return bool(self.current and self.current["state"] == "model_gap")
+        return bool(self.current and joint_recovery.can_expand(self.current))
+
+    @property
+    def guarded(self):
+        if self.can_expand:
+            return self.current["state"] == "no_design"
+        return any(any(timed.guards(code)) for code in self.codes.values())
 
     @property
     def expanded(self):
         return self.can_expand or any(code["family"] == "timed" for code in self.codes.values())
 
     def expand(self, *, timeout=10):
-        """Only widen the grammar after the scalar search establishes a model gap."""
+        """Advance one search stage without changing the saved evidence."""
         if not self.can_expand:
             raise ValueError("expansion requires a joint model gap")
         self.project.check_evidence_dir(self.root)
@@ -92,6 +98,10 @@ class JointSession(ControllerInterview):
         result = joint_search.search(laws, self.codes, pool, excluded, depth, labels)
         tree = None
         if result["state"] == "asking" and slots > 0:
+            # Only output cutoffs vary within a structure. All endpoints
+            # follow the same guard path on this concrete question.
+            active = {f["rank"]: self.documents[f["rank"]]["controller"] for f in pool}
+            timed.explain_prefix(result["question"], active)
             policy, tree = joint_policy.build(result, laws, self.target, self.codes, excluded, depth, slots)
             result["policy"] = policy
         return result, tree

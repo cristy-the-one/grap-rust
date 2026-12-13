@@ -62,6 +62,41 @@ def _successors(plans, states, event, now):
                  for p, s in zip(plans, states))
 
 
+def _guard_zones(guard, state, now, zone):
+    """Split on a pre-event comparison. Clock indices need not be distinct times."""
+    if guard["kind"] == "mode":
+        yield state[0] == guard["value"], zone
+        return
+    slot = guard["clock"]
+    stamp = state[slot + 1]
+    if stamp is None or (guard["kind"] == "order" and state[2 - slot] is None):
+        yield False, zone
+        return
+    if guard["kind"] == "age":
+        a, b, limit = now, stamp, guard["us"] - 1
+        yes = guard["op"] == "lt"
+    else:
+        a, b, limit = state[2 - slot], stamp, -1 if guard["op"] == "gt" else 0
+        yes = True
+    for take, cell in ((yes, _bound(zone, a, b, limit)), (not yes, _bound(zone, b, a, -limit - 1))):
+        if cell is not None:
+            yield take, cell
+
+
+def _successor_cells(plans, states, event, now, zone, updates=()):
+    """A common output can conceal different next states. Retain every feasible one."""
+    for k in range(len(updates), len(plans)):
+        plan, state = plans[k], states[k]
+        action = plan["actions"][event]
+        if isinstance(action, dict) and "guard" in action:
+            for take, cell in _guard_zones(action["guard"], state, now, zone):
+                new = timed.write_registers(state, action, now) if take else state
+                yield from _successor_cells(plans, states, event, now, cell, (*updates, new))
+            return
+        updates = (*updates, _advance(_INITIAL[plan["family"]], state, action, now))
+    yield updates, zone
+
+
 def _language(laws):
     """Keep distinct automata separate even when their state names coincide."""
     edges, delays = defaultdict(dict), defaultdict(set)
@@ -221,7 +256,12 @@ def search(laws, plans, depth, *, budget=MAX_CELLS, interview=None):
                 report["cells"] += 1
                 if len(set(values)) == 1:
                     if i < depth:
-                        todo.append((word, _successors(plans, states, event, i), subset))
+                        for n, (updated, cell) in enumerate(_successor_cells(plans, states, event, i, subset)):
+                            if n:
+                                if report["cells"] >= budget:
+                                    return dict(report, state="incomplete", reason="Symbolic search budget exhausted.")
+                                report["cells"] += 1
+                            todo.append((word, updated, cell))
                     continue
                 mask = sum(1 << k for k, (a, b) in enumerate(pairs) if values[a] != values[b])
                 goal |= mask

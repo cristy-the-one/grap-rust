@@ -64,7 +64,9 @@ A rejected population first triggers the ordinary search. If the tables
 agree but the scalar families cannot fit the histories, Grap records that
 `model_gap` and tries a richer grammar in a separate round. It never
 repeats the rejected answer or drops an exclusion. A contradiction
-stops the search. Later recoveries keep the expanded grammar.
+stops the search. If timed recovery returns `no_design`, `--expand`
+can continue with [guarded updates](guarded.md). Later recoveries keep
+the latest grammar.
 
 The following trial starts from the original sparse timer. Use fresh
 directories. Enter `0` for `sample@100` and `-7` for `arm@1 → sample@56`.
@@ -119,9 +121,10 @@ full transcript for future structures.
   is allowed. An unobserved empty result defaults to the first live value.
 - Each event reads before updating. It can keep, stamp, clear or refresh
   each clock independently. Refresh only writes to a live clock. The
-  mode can stay unchanged, toggle, set or clear. Updates depend only on
-  the event and the previous register values. There are no comparisons
-  between clocks or conditional resets based on elapsed time.
+  mode can stay unchanged, toggle, set or clear. In the `--timed`
+  search the event determines the update instructions. Use
+  [`--guarded`](guarded.md) to enable or skip updates based on age,
+  mode or clock order.
 - The [fitter](../mcp-server/grap_mcp/evidence/timed_fit.py) groups writers
   with identical observations, then combines complementary clock histories.
   It favors fewer fields, regions and writes. Counts include assignments

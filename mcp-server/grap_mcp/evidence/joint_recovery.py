@@ -2,16 +2,24 @@
 
 from dataclasses import replace
 
-from . import induction_models as models, model_gap, table_agreement
+from . import induction_models as models, model_gap, table_agreement, timed
 from .challenge import challenge
 from .challenge_review import render_challenge
 from .impact_campaign import save
 
 
+def can_expand(row):
+    recovery = row.get("recovery", {})
+    return row["state"] == "model_gap" or (
+        row["state"] == "no_design" and recovery.get("expanded", False) and not recovery.get("guarded"))
+
+
 def rejection(rounds):
-    """A model gap records a search. The preceding round owns the answer."""
-    i = -2 if rounds[-1]["state"] == "model_gap" else -1
-    return rounds[i - 1], rounds[i]["decision"]
+    """Consecutive searches share the last rejected answer."""
+    for i in range(len(rounds) - 1, 0, -1):
+        if rounds[i]["state"] == "conflict":
+            return rounds[i - 1], rounds[i]["decision"]
+    raise ValueError("recovery requires a rejected joint answer")
 
 
 def build(session, folder, timeout):
@@ -20,7 +28,8 @@ def build(session, folder, timeout):
     search = folder / "check/search"
     report = challenge(session.project, session.profile, folder / "laws.json", search, run=True,
                        timeout=timeout, synthesis_limit=ctx["limit"], proof_limit=ctx["proof_limit"],
-                       interview=dict(law=ctx["law"], ask=False), expanded=session.expanded)
+                       interview=dict(law=ctx["law"], ask=False), expanded=session.expanded,
+                       guarded=session.guarded)
     save(search / "challenge.json", report)
     (search / "review.html").write_text(render_challenge(report), encoding="utf-8", newline="")
     return restore(session, folder)
@@ -48,12 +57,16 @@ def restore(session, folder):
     rejected, answer = rejection(session.rounds)
     summary = dict(agreement=agreement, rejected=rejected["remaining"], answer=answer["law"],
                    fits=data.get("fits", 0), tried=len(data["candidates"]), sources=[])
-    expanded = session.expanded
+    expanded, guarded = session.expanded, session.guarded
+    search = "guarded" if guarded else "timed"
     if expanded:
         summary["expanded"] = True
-        summary["truncated"] = data.get("timed", {}).get("truncated", False)
-    if ((data["state"] != "conflict" and ("timed" in data) != expanded)
-            or any((p["family"] == "timed") != expanded for p in data["candidates"])):
+        summary["truncated"] = data.get(search, {}).get("truncated", False)
+    if guarded:
+        summary["guarded"] = True
+    if ((data["state"] != "conflict" and (search in data) != expanded)
+            or any((p["family"] == "timed") != expanded or any(timed.guards(p)) != guarded
+                   for p in data["candidates"])):
         raise ValueError("the recovery changed the controller grammar")
     if not docs:
         state, reason = table_agreement.explain_failure(agreement, data)

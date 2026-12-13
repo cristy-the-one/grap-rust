@@ -2,6 +2,7 @@
 
 from html import escape
 
+from . import timed
 from .review import _STYLE
 
 
@@ -48,6 +49,29 @@ def ranks(numbers):
     return ", ".join(f"#{n}" for n in numbers) or "none"
 
 
+def guard_line(item):
+    guard, state = item["guard"], item["before"]
+    if guard["kind"] == "mode":
+        observed = f"mode {int(state[0])}"
+    elif guard["kind"] == "age":
+        stamp = state[guard["clock"] + 1]
+        observed = "empty" if stamp is None else f'age {item["us"] - stamp} µs'
+    else:
+        observed = ", ".join(f'clock {i} {"empty" if t is None else str(t) + " µs"}'
+                             for i, t in enumerate(state[1:], 1))
+    result = "update enabled" if item["taken"] else "update skipped"
+    return (f'#{item["rank"]} · {item["event"]}@{item["us"]} · {observed} · '
+            f'{timed.describe_guard(guard)} · {result}')
+
+
+def guard_review(q):
+    if entries := q.get("guard_trace"):
+        yield '<details open><summary>Conditional updates predicted by the models</summary><div>'
+        for entry in entries:
+            yield f'<p>{escape(guard_line(entry))}</p>'
+        yield '</div></details>'
+
+
 def _prompt(row):
     q = row["question"]
     yield '<section><h3>Start with a fresh controller</h3><ol class="steps">'
@@ -56,6 +80,7 @@ def _prompt(row):
         yield (f'<li>{r["us"]} µs · +{r["after_us"]} µs<code>{escape(r["event"])}</code>'
                f'Output {value}</li>')
     yield '</ol>'
+    yield from guard_review(q)
     gap = q["gap"]
     if gap["kind"] == "timing":
         listed = ", ".join(map(str, gap["declared_us"]))

@@ -4,7 +4,7 @@ from html import escape
 
 from . import joint_recovery, timed
 from .deadline_review import _links, interval
-from .interview_review import _CSS, disagreement, exclusion, gap_cases, label, word
+from .interview_review import _CSS, disagreement, exclusion, gap_cases, guard_review, label, word
 from .review import _STYLE
 
 
@@ -46,7 +46,9 @@ def _prompt(row):
     for step in [*q["history"], q]:
         yield (f'<li>{step["us"]} µs · +{step["after_us"]} µs<code>{escape(step["event"])}</code>'
                f'Output {step.get("expect", "?")}</li>')
-    yield '</ol><div class="choices">'
+    yield '</ol>'
+    yield from guard_review(q)
+    yield '<div class="choices">'
     for item in q["choices"]:
         count = len(item["structures"])
         yield (f'<div><strong>{escape(label(item))}</strong>'
@@ -99,13 +101,19 @@ def _recovery(row, previous):
     prompt = word(rejected["question"])
     title = ("Searching with two clocks, modes and multiple cutoffs" if search.get("expanded")
              else "Searching beyond the original controllers")
+    if search.get("guarded"):
+        title = "Searching for conditional state updates"
     yield (f'<section class="info"><h3>{title}</h3>'
            f'<p>Requiring <strong>{answer["value"]}</strong> on <code>{escape(prompt)}</code> '
            f'eliminated all {search["rejected"]} remaining programs. '
            'Grap kept every accepted history and exclusion.</p>')
     if search["agreement"]["state"] == "consistent":
-        yield (f'<p>The tables agree on their shared inputs. The search found {search["fits"]} initial fits, '
-               f'tried {search["tried"]} and certified {len(search["sources"])}.</p>')
+        if search.get("guarded"):
+            yield (f'<p>The tables agree on their shared inputs. Fitting policies can have several guard '
+                   f'thresholds. Grap checked {search["tried"]} designs and certified {len(search["sources"])}.</p>')
+        else:
+            yield (f'<p>The tables agree on their shared inputs. The search found {search["fits"]} initial fits, '
+                   f'tried {search["tried"]} and certified {len(search["sources"])}.</p>')
     if search.get("truncated"):
         yield '<p>The timed search reached a limit. Additional structures may fit.</p>'
     yield ('<div class="links"><a href="check/search/review.html#synthesis">Synthesis and Rust checks</a>'
@@ -181,6 +189,9 @@ def render_joint(previous, row):
         if row["state"] == "model_gap":
             parts.append('<section>Use <code>--expand --run</code> to search with two clocks, multiple '
                          'timing regions and mode-dependent responses.</section>')
+        elif joint_recovery.can_expand(row):
+            parts.append('<section>Use <code>--expand --run</code> to search for conditional updates '
+                         'based on mode, elapsed time or clock order.</section>')
     if row["structures"]:
         parts.extend(_table(row, recovered))
     if "basis" in row:

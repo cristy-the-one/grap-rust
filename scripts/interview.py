@@ -18,7 +18,7 @@ from grap_mcp.evidence.induction import induce  # noqa: E402
 from grap_mcp.evidence.induction_probes import boundaries  # noqa: E402
 from grap_mcp.evidence.induction_review import describe  # noqa: E402
 from grap_mcp.evidence.interview import decision_for, open_session  # noqa: E402
-from grap_mcp.evidence.interview_review import exclusion, label, ranks, word  # noqa: E402
+from grap_mcp.evidence.interview_review import exclusion, guard_line, label, ranks, word  # noqa: E402
 from grap_mcp.evidence.joint import open_joint  # noqa: E402
 from grap_mcp.evidence.joint_review import description, outlook as joint_outlook  # noqa: E402
 
@@ -43,9 +43,10 @@ def _timing(row):
         print(f'  Source round {ctx["origin"]}   Structures {len(row["structures"])}   Programs {row["remaining"]}')
         if search := row.get("recovery"):
             if search.get("expanded"):
-                print("  Expanded timing search" + (" (limit reached)" if search["truncated"] else ""))
+                stage = "Conditional update search" if search.get("guarded") else "Expanded timing search"
+                print("  " + stage + (" (limit reached)" if search["truncated"] else ""))
             print(f'  Recovery after {search["answer"]} rejected {search["rejected"]} programs')
-            print(f'  Initial fits {search["fits"]}   Tried {search["tried"]}   Certified {len(search["sources"])}')
+            print(f'  Initial policy fits {search["fits"]}   Designs tried {search["tried"]}   Certified {len(search["sources"])}')
             print(f'  {search["agreement"]["reason"]}')
         if row.get("state") == "conflict":
             print('  Add --recover --run to search for new controllers with all answers preserved.')
@@ -90,6 +91,10 @@ def _show(session):
         print(f'  Entering an output also accepts the earlier results  {prefix}')
     if mode == "deadlines":
         print(f'  Clock reference {q["stored_us"]} us   Elapsed {q["age_us"]} us')
+    if entries := q.get("guard_trace"):
+        print("  Conditional updates predicted by the models")
+        for entry in entries:
+            print("    " + guard_line(entry))
     print(f'  What should {q["event"]} return after {q["after_us"]} us?')
     for choice in q["choices"]:
         suffix = ""
@@ -157,9 +162,11 @@ def main(argv=None):
     parser.add_argument("--recover", action="store_true",
                         help="resynthesize after a joint answer eliminates every remaining program")
     parser.add_argument("--expand", action="store_true",
-                        help="include --recover and widen a joint model gap to two clocks and a mode bit")
+                        help="include --recover and widen a joint model gap to timed and then guarded updates")
     parser.add_argument("--timed", action="store_true",
                         help="use multiple timing regions, independent clocks and a mode bit in the source session")
+    parser.add_argument("--guarded", action="store_true",
+                        help="use conditional register updates in the source session")
     parser.add_argument("--design", type=int, help="certified rank in the source round for --deadlines")
     parser.add_argument("--round", type=int, help="source round for --induce, --deadlines or --joint")
     parser.add_argument("--why", default="", help="record a reason for --answer")
@@ -177,7 +184,7 @@ def main(argv=None):
         parser.error("--recover needs --joint")
     if args.expand and not args.joint:
         parser.error("--expand needs --joint")
-    if args.timed and (args.induce or args.deadlines):
+    if (args.timed or args.guarded) and (args.induce or args.deadlines):
         parser.error("use --joint to investigate multi-region timing")
     if (args.interactive or args.answer is not None or args.recover or args.expand) and not args.run:
         parser.error("building a round requires --run")
@@ -194,7 +201,7 @@ def main(argv=None):
     try:
         session = open_session(CargoProject(args.project), args.profile, args.laws, args.session,
                                law=args.law, limit=args.limit, depth=args.depth, proof_limit=args.proof_limit,
-                               expanded=args.timed)
+                               expanded=args.timed, guarded=args.guarded)
         if args.induce:
             return _induce(session, args)
         if args.deadlines or args.joint:
@@ -229,7 +236,7 @@ def main(argv=None):
         while True:
             if (args.recover or args.expand) and session.can_recover:
                 session.recover(timeout=args.timeout)
-            if args.expand and session.can_expand:
+            while args.expand and session.can_expand:
                 session.expand(timeout=args.timeout)
             if args.json:
                 print(json.dumps(session.current, indent=2))

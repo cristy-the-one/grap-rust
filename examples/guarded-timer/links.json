@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "project": "guarded_timer",
+  "requirements": [
+    {
+      "id": "TIMER",
+      "claim": "Expire 8 us after arming or the last accepted feed. The selected policy determines which feeds count.",
+      "functions": ["src/lib.rs::Timer::step"],
+      "tests": []
+    }
+  ]
+}

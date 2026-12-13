@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "project": "guarded_timer",
+  "laws": [
+    {
+      "id": "mode",
+      "kind": "state_machine",
+      "requirement": "TIMER",
+      "driver": "library",
+      "initial": "idle",
+      "terminal": ["done"],
+      "depth": 5,
+      "observations": {"0": "quiet", "1": "expired"},
+      "transitions": [
+        {"from": "idle", "event": "arm", "after_us": 1, "to": "locked", "expect": 0},
+        {"from": "idle", "event": "arm", "after_us": 2, "to": "locked", "expect": 0},
+        {"from": "locked", "event": "mark", "after_us": 0, "to": "enabled", "expect": 0},
+        {"from": "enabled", "event": "mark", "after_us": 0, "to": "locked", "expect": 0},
+        {"from": "locked", "event": "feed", "after_us": 4, "to": "late", "expect": 0},
+        {"from": "enabled", "event": "feed", "after_us": 4, "to": "enabled", "expect": 0},
+        {"from": "late", "event": "mark", "after_us": 0, "to": "open_late", "expect": 0},
+        {"from": "open_late", "event": "mark", "after_us": 0, "to": "late", "expect": 0},
+        {"from": "open_late", "event": "feed", "after_us": 4, "to": "enabled", "expect": 0},
+        {"from": "locked", "event": "sample", "after_us": 3, "to": "done", "expect": 0},
+        {"from": "locked", "event": "sample", "after_us": 4, "to": "done", "expect": 0},
+        {"from": "locked", "event": "sample", "after_us": 5, "to": "done", "expect": 0},
+        {"from": "locked", "event": "sample", "after_us": 7, "to": "done", "expect": 0},
+        {"from": "locked", "event": "sample", "after_us": 8, "to": "done", "expect": 1},
+        {"from": "enabled", "event": "sample", "after_us": 3, "to": "done", "expect": 0},
+        {"from": "enabled", "event": "sample", "after_us": 4, "to": "done", "expect": 0},
+        {"from": "enabled", "event": "sample", "after_us": 5, "to": "done", "expect": 0},
+        {"from": "enabled", "event": "sample", "after_us": 7, "to": "done", "expect": 0},
+        {"from": "enabled", "event": "sample", "after_us": 8, "to": "done", "expect": 1},
+        {"from": "late", "event": "sample", "after_us": 3, "to": "done", "expect": 0},
+        {"from": "late", "event": "sample", "after_us": 4, "to": "done", "expect": 1},
+        {"from": "late", "event": "sample", "after_us": 5, "to": "done", "expect": 1},
+        {"from": "late", "event": "sample", "after_us": 7, "to": "done", "expect": 1},
+        {"from": "late", "event": "sample", "after_us": 8, "to": "done", "expect": 1},
+        {"from": "open_late", "event": "sample", "after_us": 3, "to": "done", "expect": 0},
+        {"from": "open_late", "event": "sample", "after_us": 4, "to": "done", "expect": 1},
+        {"from": "open_late", "event": "sample", "after_us": 5, "to": "done", "expect": 1},
+        {"from": "open_late", "event": "sample", "after_us": 7, "to": "done", "expect": 1},
+        {"from": "open_late", "event": "sample", "after_us": 8, "to": "done", "expect": 1}
+      ]
+    }
+  ]
+}

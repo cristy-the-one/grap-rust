@@ -110,13 +110,14 @@ def _experiments(suite, project, result, data, layout, laws, folder):
             histories.append(dict(steps=ex["steps"]))
             data["sources"][ex["source"]] = ex["source_sha256"]
             refined = state_inference.infer([*laws, dict(cases=histories)], data["limit"],
-                                            expanded="timed" in data)
+                                            expanded="timed" in data, guarded="guarded" in data)
             if refined["state"] == "conflict":
                 plan["remaining_fits"] = 0
                 data["conflict"] = refined["conflict"]
                 break
-            if "timed" in refined:
-                data["timed"]["truncated"] |= refined["timed"]["truncated"]
+            for mode in ("timed", "guarded"):
+                if mode in refined:
+                    data[mode]["truncated"] |= refined[mode]["truncated"]
             plan["remaining_fits"] = refined["fits"]
             previous = [state_certificate.program(p) for p in tried]
             pending = [p for p in refined["candidates"] if state_certificate.program(p) not in previous]
@@ -142,7 +143,7 @@ def _compare(suite, project, laws, data, layout, plans, folder):
 
 
 def synthesize(project, links, rules, result, checks, evidence, timeout, lock, limit, compare, *,
-               proof_limit=None, adequacy_depth=None, interview=None, expanded=False):
+               proof_limit=None, adequacy_depth=None, interview=None, expanded=False, guarded=False):
     """Infer once per method across all its library laws. Never adopt an exploratory answer."""
     groups = defaultdict(list)
     for key, law in result["laws"].items():
@@ -179,7 +180,7 @@ def synthesize(project, links, rules, result, checks, evidence, timeout, lock, l
             path = project.functions[function]["path"]
             data.update(path=path, original_sha256=project.hashes[path], fields=layout["fields"],
                         histories=sum(len(law["cases"]) for law in laws))
-            data.update(state_inference.infer(laws, limit, expanded=expanded))
+            data.update(state_inference.infer(laws, limit, expanded=expanded, guarded=guarded))
             if adequacy_depth is not None:
                 status = "planned" if result["state"] == "preview" and data["candidates"] else "insufficient"
                 data["adequacy"] = dict(state=status, depth=adequacy_depth)

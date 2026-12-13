@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 import pygrap
 
-from . import interview_audit, model_gap, table_agreement
+from . import interview_audit, model_gap, table_agreement, timed
 from .cargo_impact import load_links
 from .cargo_laws import compile_laws
 from .cargo_project import CargoProject, digest, snapshot_digest
@@ -126,7 +126,9 @@ def _summary(report, previous, decision):
     if trial.get("state") == "confirmed":
         if not trial["questions"][0]["includes_suite"]:
             return dict(out, state="capacity", reason="The next answer would exceed the suite limits.")
-        return dict(out, state="asking", question=_question(trial))
+        question = _question(trial)
+        timed.explain_prefix(question, {p["rank"]: p for p in plans if p["state"] == "verified"})
+        return dict(out, state="asking", question=question)
     if (trial.get("state") == "incomplete" or data["state"] in ("unsupported", "incomplete")
             or any(p["state"] == "incomplete" for p in plans)):
         reason = trial.get("reason") if trial.get("state") == "incomplete" else data.get("reason")
@@ -307,7 +309,7 @@ class Session(Transcript):
         path, check = folder / "laws.json", folder / "check"
         report = challenge(self.project, self.profile, path, check, run=True, timeout=timeout,
                            synthesis_limit=ctx["limit"], proof_limit=ctx["proof_limit"],
-                           expanded=ctx.get("expanded", False),
+                           expanded=ctx.get("expanded", False), guarded=ctx.get("guarded", False),
                            adequacy_depth=ctx["depth"], interview=dict(law=ctx["law"], excluded=record["excluded"]))
         if report["profile"]["sha256"] != ctx["profile"] or report["rules"]["sha256"] != digest(path.read_bytes()):
             raise ValueError("interview inputs changed during verification")
@@ -330,7 +332,7 @@ class Session(Transcript):
 
 
 def open_session(project, profile, rules, root, *, law=None, limit=8, depth=4, proof_limit=4096,
-                 expanded=False):
+                 expanded=False, guarded=False):
     """Rebuild the cumulative suite from the caller's inputs and ordered decisions."""
     if any(type(n) is not int or not 1 <= n <= cap for n, cap in ((limit, 8), (depth, 5), (proof_limit, MAX_STATES))):
         raise ValueError("invalid interview search limits")
@@ -343,7 +345,9 @@ def open_session(project, profile, rules, root, *, law=None, limit=8, depth=4, p
         raise ValueError("select a library state machine with --law from " + ", ".join(eligible))
     context = dict(version=1, revision=project.revision, profile=profile_ref["sha256"], rules=ref["sha256"],
                    law=law, depth=depth, limit=limit, proof_limit=proof_limit)
-    if expanded:
+    if guarded:
+        context["guarded"] = True
+    elif expanded:
         context["expanded"] = True
     root = root.resolve()
     tables = {k: laws[k]["model"] for k in eligible if laws[k]["function"] == laws[law]["function"]}

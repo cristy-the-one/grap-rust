@@ -37,6 +37,11 @@ def _search(data):
         stop = " A search limit was reached." if info["truncated"] else ""
         yield (f'<p>Bounded search over {info["clocks"]} clock histories and {info["modes"]} mode '
                f'partitions. Counts include fitting assignments that simplify to the same design.{stop}</p>')
+    if info := data.get("guarded"):
+        stop = " A search limit was reached." if info["truncated"] else ""
+        yield (f'<p>Conditional updates with up to {info["writes"]} register writes. '
+               'A failed condition leaves every register unchanged. Each fitting policy can supply '
+               f'several distinct guard thresholds. Each threshold needs its own proof.{stop}</p>')
     yield ('<div class="timeline"><table><thead><tr><th>Stored state</th>'
            '<th>Update policies tried</th><th>Fit the model</th></tr></thead><tbody>')
     for item in data["families"]:
@@ -97,7 +102,10 @@ def _candidates(data):
            'Clear restores the initial value.</p>')
     yield '<div class="timeline"><table class="policies"><thead><tr><th>Event</th>'
     for plan in plans:
-        yield f'<th>#{plan["rank"]} · {escape(plan["family"])}</th>'
+        interval = ""
+        if pair := plan.get("guard_interval_us"):
+            interval = f'<br>Guard range on training histories<br>{pair[0]}–{pair[1]} µs'
+        yield f'<th>#{plan["rank"]} · {escape(plan["family"])}{interval}</th>'
     yield '</tr></thead><tbody>'
     for event in plans[0]["actions"]:
         yield f'<tr><td><code>{escape(event)}</code></td>'
@@ -105,7 +113,7 @@ def _candidates(data):
                   for plan in plans]
         css = ' class="mismatch"' if len(set(values)) > 1 else ''
         for action, out in values:
-            yield f'<td{css}><b>{action.capitalize()}</b> · {out}</td>'
+            yield f'<td{css}><b>{escape(action.capitalize())}</b> · {out}</td>'
         yield '</tr>'
     yield '</tbody></table></div>'
     if "cases" in data:

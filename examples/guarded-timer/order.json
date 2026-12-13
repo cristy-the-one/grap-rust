@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "project": "guarded_timer",
+  "laws": [
+    {
+      "id": "order",
+      "kind": "state_machine",
+      "requirement": "TIMER",
+      "driver": "library",
+      "initial": "idle",
+      "terminal": ["done"],
+      "depth": 5,
+      "observations": {"0": "quiet", "1": "expired"},
+      "transitions": [
+        {"from": "idle", "event": "arm", "after_us": 1, "to": "armed", "expect": 0},
+        {"from": "idle", "event": "arm", "after_us": 2, "to": "armed", "expect": 0},
+        {"from": "armed", "event": "mark", "after_us": 0, "to": "tied", "expect": 0},
+        {"from": "armed", "event": "mark", "after_us": 1, "to": "fresh", "expect": 0},
+        {"from": "armed", "event": "feed", "after_us": 4, "to": "stale", "expect": 0},
+        {"from": "tied", "event": "feed", "after_us": 4, "to": "stale", "expect": 0},
+        {"from": "fresh", "event": "feed", "after_us": 3, "to": "fed", "expect": 0},
+        {"from": "fresh", "event": "feed", "after_us": 4, "to": "fed", "expect": 0},
+        {"from": "fed", "event": "feed", "after_us": 4, "to": "stale", "expect": 0},
+        {"from": "fed", "event": "sample", "after_us": 3, "to": "done", "expect": 0},
+        {"from": "fed", "event": "sample", "after_us": 4, "to": "done", "expect": 0},
+        {"from": "fed", "event": "sample", "after_us": 5, "to": "done", "expect": 0},
+        {"from": "fed", "event": "sample", "after_us": 7, "to": "done", "expect": 0},
+        {"from": "fed", "event": "sample", "after_us": 8, "to": "done", "expect": 1},
+        {"from": "stale", "event": "sample", "after_us": 3, "to": "done", "expect": 0},
+        {"from": "stale", "event": "sample", "after_us": 4, "to": "done", "expect": 1},
+        {"from": "stale", "event": "sample", "after_us": 5, "to": "done", "expect": 1},
+        {"from": "stale", "event": "sample", "after_us": 7, "to": "done", "expect": 1},
+        {"from": "stale", "event": "sample", "after_us": 8, "to": "done", "expect": 1},
+        {"from": "armed", "event": "sample", "after_us": 3, "to": "done", "expect": 0},
+        {"from": "armed", "event": "sample", "after_us": 4, "to": "done", "expect": 0},
+        {"from": "armed", "event": "sample", "after_us": 5, "to": "done", "expect": 0},
+        {"from": "armed", "event": "sample", "after_us": 7, "to": "done", "expect": 0},
+        {"from": "armed", "event": "sample", "after_us": 8, "to": "done", "expect": 1}
+      ]
+    }
+  ]
+}

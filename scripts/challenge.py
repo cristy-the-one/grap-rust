@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "mcp-server"))
 
 import pygrap  # noqa: E402
+from grap_mcp.evidence import timed  # noqa: E402
 from grap_mcp.evidence.cargo_project import CargoProject  # noqa: E402
 from grap_mcp.evidence.challenge import challenge  # noqa: E402
 from grap_mcp.evidence.challenge_review import render_challenge  # noqa: E402
@@ -101,7 +102,9 @@ def main(argv=None):
     parser.add_argument("--synthesize", action="store_true",
                         help="infer smaller controllers from the supplied laws and verify them with --run")
     parser.add_argument("--synthesis-limit", type=int,
-                        help="maximum implementations per method (1-8, default 2 or 8 with --adequacy or --timed)")
+                        help="maximum implementations per method (1-8, default 2 or 8 with --adequacy, --timed or --guarded)")
+    parser.add_argument("--guarded", action="store_true",
+                        help="include --prove and infer a conditional update using mode, elapsed time or clock order")
     parser.add_argument("--timed", action="store_true",
                         help="include --prove and infer up to two clocks, a mode bit and multiple cutoffs")
     parser.add_argument("--prove", action="store_true",
@@ -127,7 +130,7 @@ def main(argv=None):
                            distinguish=args.distinguish, probe_limit=args.probe_limit,
                            generalize=args.generalize, generalize_limit=args.generalize_limit,
                            synthesize=args.synthesize, synthesis_limit=args.synthesis_limit,
-                           prove=args.prove, proof_limit=args.proof_limit, expanded=args.timed,
+                           prove=args.prove, proof_limit=args.proof_limit, expanded=args.timed, guarded=args.guarded,
                            adequacy=args.adequacy, adequacy_depth=args.adequacy_depth)
         save(args.out / "challenge.json", result)
         with (args.out / "review.html").open("x", encoding="utf-8", newline="") as file:
@@ -165,8 +168,15 @@ def main(argv=None):
                 print(f'    {family["family"]}  {family["fits"]}/{family["tried"]} policies fit')
             if data.get("timed", {}).get("truncated"):
                 print("    Timed search reached a limit. Additional designs may fit.")
+            if data.get("guarded", {}).get("truncated"):
+                print("    Guard search reached a limit. Additional designs may fit.")
             for plan in data["candidates"]:
                 print(f'    #{plan["rank"]}  {plan["family"]}  {plan["state"]}  {plan.get("reason", "")}'.rstrip())
+                for event, op in plan["actions"].items():
+                    if isinstance(op, dict) and "guard" in op:
+                        print(f'      {event}  {timed.describe_action(op)}')
+                if pair := plan.get("guard_interval_us"):
+                    print(f'      Guard range on training histories  {pair[0]}–{pair[1]} µs')
                 if proof := plan.get("proof"):
                     for key, counts in proof["models"].items():
                         print(f'      {key}  {counts["state"]}  {counts["states"]} states  {counts["checks"]} checks')

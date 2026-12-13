@@ -10,13 +10,30 @@ MAX_US = 2**64 - 1
 MAX_STATES = 65_536
 
 
+def _enabled(guard, mode, ages, order):
+    if guard["kind"] == "mode":
+        return mode == guard["value"]
+    slot = guard["clock"]
+    if guard["kind"] == "age":
+        age = ages[slot]
+        if age is None:
+            return False
+        return age < guard["us"] if guard["op"] == "lt" else age >= guard["us"]
+    if order is None:
+        return False
+    relative = order if slot == 0 else -order
+    return relative >= 0 if guard["op"] == "ge" else relative > 0
+
+
 def _timed_step(plan, memory, edge, now, caps):
     """Run on saturated ages, independently of the concrete timestamp interpreter."""
     event = edge["event"]
     action, output = plan["actions"][event], plan["outputs"][event]
     delay = edge.get("after_us", 0)
     mode = memory[0]
-    ages = [None if age is None else min(age + delay, caps[i]) for i, age in enumerate(memory[1:])]
+    ages = [None if age is None else min(age + delay, caps[i]) for i, age in enumerate(memory[1:3])]
+    ordered = len(memory) == 4
+    order = memory[3] if ordered else None
     if output["kind"] == "constant":
         result = output["value"]
     else:
@@ -27,12 +44,22 @@ def _timed_step(plan, memory, edge, now, caps):
             result = rule["absent"]
         else:
             result = rule["values"][sum(age >= cut for cut in rule["cuts"])]
+    if "guard" in action and not _enabled(action["guard"], mode, ages, order):
+        return result, (mode, *ages, *memory[3:])
     for i, op in enumerate(action["clocks"]):
         if op == "clear":
             ages[i] = None
         elif op == "stamp" or (op == "refresh" and ages[i] is not None):
             ages[i] = 0
     mode = {"keep": mode, "set": True, "clear": False, "toggle": not mode}[action["mode"]]
+    if ordered:
+        # Positive ages can both saturate. Their original order persists
+        # until a write, when the fresh age is exactly zero.
+        if None in ages:
+            order = None
+        elif 0 in ages:
+            order = (ages[0] < ages[1]) - (ages[0] > ages[1])
+        return result, (mode, *ages, order)
     return result, (mode, *ages)
 
 
@@ -98,6 +125,8 @@ def explore(model, plan, limit):
     # Equal abstract states have identical outputs and updates. Arriving earlier
     # permits at least every continuation possible from a later occurrence.
     initial = {"stateless": None, "bool": False, "u64": 0, "Option<u64>": None, "timed": timed.INITIAL}[family]
+    if caps and timed.tracks_order(plan):
+        initial = (*initial, None)
     horizon = caps[timed.START] if caps else cap if absolute else 0
     start = (model["initial"], initial, 0)
     distance = {start: 0}

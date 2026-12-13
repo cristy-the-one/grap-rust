@@ -112,6 +112,20 @@ def _updates(action, clock):
         yield f"self.mode = {value};"
 
 
+def _condition(guard, clock):
+    if guard["kind"] == "mode":
+        return "self.mode" if guard["value"] else "!self.mode"
+    slot = guard["clock"] + 1
+    field = f"self.clock_{slot}_us"
+    if guard["kind"] == "age":
+        binding = "__at" if clock != "__at" else "__base"
+        op = ">=" if guard["op"] == "ge" else "<"
+        return f'matches!({field}, Some({binding}) if {clock} - {binding} {op} {guard["us"]})'
+    op = ">" if guard["op"] == "gt" else ">="
+    return (f"matches!(({field}, self.clock_{3 - slot}_us), "
+            f"(Some(__a), Some(__b)) if __a {op} __b)")
+
+
 def _arm(plan, event, clock):
     out = plan["outputs"][event]
     if out["kind"] == "regions":
@@ -126,6 +140,9 @@ def _arm(plan, event, clock):
     write = "\n".join(_updates(action, clock)) if plan["family"] == "timed" else _write(plan["family"], action, clock)
     if not write:
         return read + ","
+    if plan["family"] == "timed" and "guard" in action:
+        condition = _condition(action["guard"], clock)
+        write = f"if {condition} {{\n    " + write.replace("\n", "\n    ") + "\n}"
     # Read the old value first when the same input both observes and updates state.
     if out["kind"] == "constant":
         block = f"{write}\n{read}"
@@ -148,9 +165,12 @@ def implement(project, function, layout, plan):
         actions = plan["actions"].values()
         slots = [r["clock"] for r in rules if r["clock"] != timed.START]
         slots.extend(i for a in actions for i, op in enumerate(a["clocks"]) if op != "keep")
-        gated = any(len(out.get("branches", ())) == 2 for out in plan["outputs"].values())
+        guards = list(timed.guards(plan))
+        slots.extend(g["clock"] if g["kind"] == "age" else 1 for g in guards if g["kind"] != "mode")
+        gated = (any(len(out.get("branches", ())) == 2 for out in plan["outputs"].values())
+                 or any(g["kind"] == "mode" for g in guards))
         fields = dict(clocks=max(slots, default=-1) + 1, mode=gated or any(a["mode"] != "keep" for a in actions))
-        uses_time = any(r["cuts"] for r in rules) or any(
+        uses_time = any(g["kind"] == "age" for g in guards) or any(r["cuts"] for r in rules) or any(
             op in ("stamp", "refresh") for a in actions for op in a["clocks"])
     else:
         uses_time = (any(r["kind"] == "threshold" for r in plan["outputs"].values())

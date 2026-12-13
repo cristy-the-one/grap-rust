@@ -47,6 +47,8 @@ also run `python scripts/interview.py @inputs --recover --run` after
 a saved `conflict`. The new search keeps all previous laws and exclusions.
 Use [`--expand`](timed.md#expand-a-saved-model-gap) to continue automatically
 when the scalar search establishes a `model_gap`.
+If the timed search also finds no certified design, this option tries
+[conditional updates](guarded.md#recover-after-rejecting-all-output-cutoffs).
 
 Keep the output separate from the source session and Cargo source trees.
 Repeat the source settings, including any `--limit`, `--law`, `--depth`
@@ -127,6 +129,8 @@ python scripts/check_certificate.py $timer --profile "$timer/links.json" --laws 
   value, inclusive. State updates are independent of these comparisons,
   so widths multiply within a structure. Wider ranges contribute more
   programs. Counts carry no probability assumptions.
+  A [guard threshold](guarded.md) can change later state and therefore
+  belongs to the structure. Only response cutoffs vary within a structure.
 - **Next question.** Grap minimizes the largest group that can survive
   any predicted output. It considers event sequences up to `--depth`
   (default four), including new orderings, with nondecreasing unsigned

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from itertools import product
 
-from . import timed, timed_fit
+from . import guarded_fit, timed, timed_fit
 
 # Update choices are in preference order. Refresh never activates an empty register.
 _FAMILIES = {
@@ -132,7 +132,7 @@ def _family(rows, events, mutable, family, limit):
     return summary, [candidate for _, candidate in shortlist]
 
 
-def infer(laws, limit, *, expanded=False):
+def infer(laws, limit, *, expanded=False, guarded=False):
     """Exhaust scalar policies, or search a bounded set of factored timed policies."""
     rows, conflict = _examples(laws)
     if conflict:
@@ -140,6 +140,8 @@ def infer(laws, limit, *, expanded=False):
     events = sorted({row[1] for row in rows})
     if not 1 <= len(events) <= MAX_EVENTS:
         raise ValueError(f"synthesis supports 1 to {MAX_EVENTS} distinct modeled events")
+    if guarded:
+        return guarded_fit.search(rows, limit)
     if expanded:
         return timed_fit.search(rows, limit)
     # A write after a final observation is unconstrained and cannot affect any labeled input.

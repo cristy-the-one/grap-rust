@@ -117,6 +117,11 @@ session time keeps running. On the restart timer, three histories that
 defeat a single threshold lead to 4,050 programs that Grap can distinguish
 in at most 13 questions.
 
+**Discover when an event changes state** with [guarded updates](docs/guarded.md).
+A timer acknowledges every feed identically. Grap asks when it expires
+to tell which feeds actually restarted it. A reset can depend on elapsed
+time, a mode bit or the order of two timestamps.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

@@ -18,6 +18,12 @@ with a mode bit and two independent optional clocks. Each clock age
 saturates at its own largest cutoff. The mode and the presence of each
 timestamp remain part of the proof state even when its age cap is zero.
 
+[Guarded updates](guarded.md) introduce v3 certificates. A guard can
+raise the age cap even when no response reads that clock. Comparisons
+between clocks require their stamp order as well. If the two ages have
+both saturated, the older timestamp still matters. The checker follows
+the predecessor chain to verify the order using concrete timestamps.
+
 ## Reproduce the long failures
 
 [Build the Python extension](instrumentation.md#build-the-python-extension)

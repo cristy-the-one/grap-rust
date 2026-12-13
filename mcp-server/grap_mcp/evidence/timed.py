@@ -10,7 +10,37 @@ MAX_CUTS = 3
 START = "startup"
 
 
+def guards(code):
+    for action in code["actions"].values():
+        if isinstance(action, dict) and "guard" in action:
+            yield action["guard"]
+
+
+def tracks_order(code):
+    return any(g["kind"] == "order" for g in guards(code))
+
+
+def enabled(guard, stored, now):
+    """Evaluate the guard on pre-event timestamps. Empty clocks fail comparisons."""
+    if guard["kind"] == "mode":
+        return stored[0] == guard["value"]
+    slot = guard["clock"]
+    stamp = stored[slot + 1]
+    if stamp is None:
+        return False
+    if guard["kind"] == "age":
+        return (now - stamp >= guard["us"]) == (guard["op"] == "ge")
+    other = stored[2 - slot]
+    return other is not None and (stamp > other or (stamp == other and guard["op"] == "ge"))
+
+
 def update(stored, action, now):
+    if "guard" in action and not enabled(action["guard"], stored, now):
+        return stored
+    return write_registers(stored, action, now)
+
+
+def write_registers(stored, action, now):
     mode, a, b = stored
 
     def write(op, prior):
@@ -54,6 +84,14 @@ def values(out):
 def limits(code):
     """Ages beyond the last test of each clock are equivalent for every continuation."""
     caps = {START: 0, 0: 0, 1: 0}
+    for guard in guards(code):
+        if guard["kind"] == "age":
+            slot = guard["clock"]
+            caps[slot] = max(caps[slot], guard["us"])
+        elif guard["kind"] == "order":
+            # A fresh stamp can tie a register written at the same instant.
+            for slot in (0, 1):
+                caps[slot] = max(caps[slot], 1)
     for out in code["outputs"].values():
         for r in out.get("branches", ()):
             if r["cuts"]:
@@ -108,13 +146,45 @@ def ranges(doc, models):
     return bounds
 
 
+def describe_guard(guard):
+    if guard["kind"] == "mode":
+        return f'mode {int(guard["value"])}'
+    clock = guard["clock"] + 1
+    if guard["kind"] == "age":
+        op = "≥" if guard["op"] == "ge" else "<"
+        return f'clock {clock} age {op} {guard["us"]} µs'
+    condition = "later than" if guard["op"] == "gt" else "at or after"
+    return f"clock {clock} stamped {condition} clock {3 - clock}"
+
+
+def explain_prefix(question, programs):
+    """Record modeled writes separately from the measured Rust responses."""
+    decisions = []
+    for rank, code in programs.items():
+        if code["family"] != "timed" or not any(guards(code)):
+            continue
+        state = INITIAL
+        for i, step in enumerate(question["history"], 1):
+            event, now = step["event"], step["us"]
+            action = code["actions"][event]
+            after = update(state, action, now)
+            if "guard" in action:
+                decisions.append(dict(rank=rank, step=i, event=event, us=now, guard=action["guard"],
+                                      taken=enabled(action["guard"], state, now),
+                                      before=list(state), after=list(after)))
+            state = after
+    if decisions:
+        question["guard_trace"] = decisions
+
+
 def describe_action(action):
     if isinstance(action, str):
         return action
     edits = [f"{op} clock {i + 1}" for i, op in enumerate(action["clocks"]) if op != "keep"]
     if action["mode"] != "keep":
         edits.append(f'{action["mode"]} mode')
-    return ", ".join(edits) or "keep"
+    text = ", ".join(edits) or "keep"
+    return f'{text} if {describe_guard(action["guard"])}' if "guard" in action else text
 
 
 def describe_axis(key, code=None):

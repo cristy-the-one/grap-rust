@@ -235,7 +235,11 @@ def search(laws, programs, pool, excluded, depth, labels, *, budget=clocks.MAX_C
                         charge()
                         if len(set(values)) == 1:
                             if i < depth:
-                                todo.append((word, clocks._successors(plans, states, event, i), cell))
+                                successors = clocks._successor_cells(plans, states, event, i, cell)
+                                for n, (updated, part) in enumerate(successors):
+                                    if n:
+                                        charge()
+                                    todo.append((word, updated, part))
                             continue
                         base, terms = _forms(pool, event, states, values, plans, i, cell)
                         best, winner = _optimize(base, terms, cell, i, total, best, charge)

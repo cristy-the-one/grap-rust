@@ -13,6 +13,7 @@ from .replay import _unique
 
 FORMAT = "grap-controller-proof-v1"
 TIMED_FORMAT = "grap-controller-proof-v2"
+GUARDED_FORMAT = "grap-controller-proof-v3"
 _MAX = 2**64 - 1
 
 
@@ -30,6 +31,8 @@ def _unsigned(value, maximum=_MAX):
 
 
 def format_for(code):
+    if code["family"] == "timed" and any(timed.guards(code)):
+        return GUARDED_FORMAT
     return TIMED_FORMAT if code["family"] == "timed" else FORMAT
 
 
@@ -37,12 +40,33 @@ def _i32(value):
     return type(value) is int and -(2**31) <= value < 2**31
 
 
+def _validate_guard(guard):
+    _require(isinstance(guard, dict), "invalid update guard")
+    kind = guard.get("kind")
+    if kind == "mode":
+        _keys(guard, ("kind", "value"))
+        _require(type(guard["value"]) is bool, "invalid mode guard")
+        return
+    _require(kind in ("age", "order"), "unknown update guard")
+    _keys(guard, ["kind", "clock", "op"] + (["us"] if kind == "age" else []))
+    _require(_unsigned(guard["clock"], 1), "invalid guard clock")
+    if kind == "age":
+        _require(guard["op"] in ("ge", "lt") and _unsigned(guard["us"]) and guard["us"] > 0,
+                 "invalid age guard")
+    else:
+        _require(guard["op"] in ("gt", "ge"), "invalid order guard")
+
+
 def _validate_timed(action, out):
-    _keys(action, ("mode", "clocks"))
+    guarded = isinstance(action, dict) and "guard" in action
+    _keys(action, ["mode", "clocks"] + (["guard"] if guarded else []))
     _require(action["mode"] in timed.MODE_ACTIONS, "invalid mode update")
     ops = action["clocks"]
     _require(isinstance(ops, list) and len(ops) == 2 and all(op in timed.CLOCK_ACTIONS for op in ops),
              "invalid clock updates")
+    if guarded:
+        _require(action["mode"] != "keep" or ops != ["keep", "keep"], "guard without an update")
+        _validate_guard(action["guard"])
     _require(isinstance(out, dict), "invalid observation")
     if out.get("kind") == "constant":
         _keys(out, ("kind", "value"))
@@ -126,6 +150,7 @@ def check_invariant(model, code, rows):
     family = code["family"]
     initial = state_inference._INITIAL[family]
     caps = timed.limits(code) if family == "timed" else None
+    ordered = caps and timed.tracks_order(code)
     ceiling = max(caps.values()) if caps else max(out.get("cutoff", 0) for out in code["outputs"].values())
     absolute = family == "stateless" or (family == "u64" and "clear" in code["actions"].values())
     outgoing = {}
@@ -135,7 +160,12 @@ def check_invariant(model, code, rows):
     def region(q, stored, t):
         if caps:
             ages = tuple(None if at is None else min(t - at, caps[i]) for i, at in enumerate(stored[1:]))
-            return q, (stored[0], *ages), min(t, caps[timed.START])
+            memory = (stored[0], *ages)
+            if ordered:
+                a, b = stored[1:]
+                order = None if a is None or b is None else (a > b) - (a < b)
+                memory = (*memory, order)
+            return q, memory, min(t, caps[timed.START])
         if family == "stateless":
             memory = None
         elif family == "bool" or stored is None:
@@ -151,11 +181,13 @@ def check_invariant(model, code, rows):
         q, t, age = row["state"], row["us"], row["memory"]
         _require(isinstance(q, str) and q in outgoing and _unsigned(t), "invalid control or arrival time")
         if caps:
-            _require(isinstance(age, list) and len(age) == 3 and type(age[0]) is bool,
+            _require(isinstance(age, list) and len(age) == (4 if ordered else 3) and type(age[0]) is bool,
                      "invalid mode or clock vector")
-            _require(all(v is None or _unsigned(v, min(t, caps[j])) for j, v in enumerate(age[1:])),
+            _require(all(v is None or _unsigned(v, min(t, caps[j])) for j, v in enumerate(age[1:3])),
                      "impossible clock age")
-            stored = (age[0], *(None if v is None else t - v for v in age[1:]))
+            if ordered:
+                _require(age[3] is None or (type(age[3]) is int and age[3] in (-1, 0, 1)), "invalid clock order")
+            stored = (age[0], *(None if v is None else t - v for v in age[1:3]))
         elif family == "stateless":
             _require(age is None, "unexpected stored state")
             stored = 0
@@ -167,7 +199,7 @@ def check_invariant(model, code, rows):
         else:
             _require(_unsigned(age, min(t, ceiling)), "impossible timestamp age")
             stored = t - age
-        key = region(q, stored, t)
+        key = (q, tuple(age), min(t, caps[timed.START])) if ordered else region(q, stored, t)
         _require(key not in nodes, "duplicate region")
         nodes[key] = t
         registers.append(stored)
@@ -183,6 +215,10 @@ def check_invariant(model, code, rows):
         _require(edge and prev["us"] + edge.get("after_us", 0) == t, "unreachable arrival time")
         updated = state_inference._advance(initial, registers[parent], code["actions"][edge["event"]], t)
         _require(region(edge["to"], updated, t) == key, "unreachable region")
+        if ordered:
+            # Recover exact stamps from the predecessor path. Saturation
+            # alone cannot tell which of two old stamps was written last.
+            registers[i] = updated
 
     checks = overflow = 0
     for row, stored in zip(rows, registers):
@@ -206,7 +242,7 @@ def check(doc, project, laws, rules_ref, profile_ref, source, patch):
     """Bind all library laws for this method to the program and reproduce both artifacts."""
     _keys(doc, ("format", "revision", "function", "profile_sha256", "rules_sha256", "source_sha256",
                 "patch_sha256", "controller", "invariants"))
-    _require(doc["format"] in (FORMAT, TIMED_FORMAT), "unknown proof format")
+    _require(doc["format"] in (FORMAT, TIMED_FORMAT, GUARDED_FORMAT), "unknown proof format")
     _require(doc["revision"] == project.revision, "different project snapshot")
     _require(doc["profile_sha256"] == profile_ref["sha256"] and doc["rules_sha256"] == rules_ref["sha256"],
              "different profile or laws")
