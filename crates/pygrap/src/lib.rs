@@ -7,6 +7,7 @@ use pyo3::prelude::*;
 mod errors;
 mod indexed_graph;
 mod lifecycle;
+mod retrieval;
 mod sharded_graph;
 mod wire;
 
@@ -21,6 +22,7 @@ fn pygrap(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("GraphError", m.py().get_type::<GraphError>())?;
 
     // Register classes
+    m.add_class::<retrieval::RetrievalQuery>()?;
     m.add_class::<indexed_graph::IndexedKnowledgeGraph>()?;
     m.add_class::<indexed_graph::QueryResult>()?;
     m.add_class::<indexed_graph::MergeReport>()?;

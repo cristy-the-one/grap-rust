@@ -162,6 +162,17 @@ impl ShardedGraph {
         self.inner.cleanup_ghost_edges();
     }
 
+    /// Retrieve a dictionary containing ranked hits, per-hop evidence and query stats.
+    fn retrieve<'py>(
+        &self,
+        py: Python<'py>,
+        query: &crate::retrieval::RetrievalQuery,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let request = query.request();
+        let report = py.allow_threads(|| self.inner.retrieve(&request));
+        crate::retrieval::to_python(py, report, |node| (node.shard.0, node.local.0))
+    }
+
     /// Hybrid search + traversal.
     /// Global node IDs in results are returned as tuples `(shard_id, local_id)`.
     #[pyo3(signature = (
@@ -213,11 +224,10 @@ impl ShardedGraph {
     /// `rrf_k` is the RRF rank-smoothing constant (default 60.0).
     /// `centrality_weight` scales the optional PageRank contribution (default 0.0).
     /// `traversal_weight_property` optionally prioritises edges that carry the named property
-    /// during BFS expansion (mirrors the non-sharded `search_and_traverse_hybrid` parameter).
+    /// during best-first expansion (mirrors the non-sharded `search_and_traverse_hybrid` parameter).
     ///
-    /// Note: RRF ranks and PageRank centrality are computed in each shard's own local space;
-    /// the sharded method merges results by raw fused score across shards — so centrality is
-    /// per-shard, not global.
+    /// Fusion and PageRank cover the cluster, including ghost edges.
+    /// BM25 statistics remain local to each shard.
     #[pyo3(signature = (
         query,
         vector = None,
@@ -366,7 +376,7 @@ impl ShardedGraph {
     fn stats(&self) -> PyResult<Py<PyAny>> {
         let stats = self.inner.stats();
         Python::with_gil(|py| {
-            let dict = pyo3::types::PyDict::new_bound(py);
+            let dict = pyo3::types::PyDict::new(py);
             dict.set_item("shard_count", stats.shard_count)?;
             dict.set_item("total_nodes", stats.total_nodes)?;
             dict.set_item("total_ghost_edges", stats.total_ghost_edges)?;
@@ -398,6 +408,7 @@ impl ShardedGraph {
         slf
     }
 
+    #[pyo3(signature = (_exc_type=None, _exc_value=None, _traceback=None))]
     fn __exit__(
         &mut self,
         _exc_type: Option<&Bound<'_, PyType>>,

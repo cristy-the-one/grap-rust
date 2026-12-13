@@ -31,6 +31,10 @@ pub struct FusedNode {
 /// Default RRF smoothing constant. Higher → less top-heavy.
 pub const DEFAULT_RRF_K: f64 = 60.0;
 
+pub(crate) fn rrf_term(weight: f64, k: f64, rank: u32) -> f64 {
+    weight / (k + f64::from(rank))
+}
+
 /// Weighted Reciprocal Rank Fusion.
 ///
 /// Each channel contributes `weight / (k + rank)` (1-based rank) to each node
@@ -55,7 +59,7 @@ pub fn rrf_fuse(channels: &[RankedChannel], k: f64) -> Vec<FusedNode> {
                 continue;
             }
             let rank1 = seen.len() as u32;
-            let contribution = ch.weight / (k + rank1 as f64);
+            let contribution = rrf_term(ch.weight, k, rank1);
             let entry = accum.entry(nid).or_insert_with(|| FusedNode {
                 node: nid,
                 score: 0.0,
@@ -84,10 +88,9 @@ pub fn pagerank(g: &KnowledgeGraph, mask: Option<u64>, damping: f64, iters: u32)
     let live: Vec<bool> = (0..n_total)
         .map(|i| !g.is_node_deleted(NodeId(i as u32)))
         .collect();
-    let live_count = live.iter().filter(|&&b| b).count().max(1) as f64;
 
     // Build outgoing adjacency honoring the optional mask.
-    let mut out: Vec<Vec<u32>> = vec![Vec::new(); n_total];
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); n_total];
     for (i, edge) in g.all_edges().iter().enumerate() {
         if let Some(m) = mask {
             if !edge.matches_mask(m) {
@@ -97,10 +100,22 @@ pub fn pagerank(g: &KnowledgeGraph, mask: Option<u64>, damping: f64, iters: u32)
         let (s, t) = g.edge_endpoints(EdgeId(i as u32));
         let (s, t) = (s.0 as usize, t.0 as usize);
         if live[s] && live[t] {
-            out[s].push(t as u32);
+            out[s].push(t);
         }
     }
 
+    pagerank_from_edges(&live, &out, damping, iters)
+}
+
+/// Iterate over a single live topology, including any cross-shard links.
+pub(crate) fn pagerank_from_edges(
+    live: &[bool],
+    out: &[Vec<usize>],
+    damping: f64,
+    iters: u32,
+) -> Vec<f64> {
+    let n_total = live.len();
+    let live_count = live.iter().filter(|&&b| b).count().max(1) as f64;
     let base = (1.0 - damping) / live_count;
     let mut rank: Vec<f64> = live
         .iter()
@@ -119,7 +134,7 @@ pub fn pagerank(g: &KnowledgeGraph, mask: Option<u64>, damping: f64, iters: u32)
             } else {
                 let share = rank[i] / out[i].len() as f64;
                 for &t in &out[i] {
-                    next[t as usize] += share;
+                    next[t] += share;
                 }
             }
         }

@@ -2473,14 +2473,17 @@ class GrapApplication:
 
     @operation
     def get_context_bundle(self, query: str, max_results: int = 20, token_budget: int = 2000,
-                           min_strength: float = 0.3, max_depth: int = 3) -> dict:
-        """Assemble a token-budgeted bundle of the most relevant KG nodes for
-        `query` — the Procedure-Graph 'fetch relevant KG context' step. Greedily
-        packs hybrid-search hits (highest fused score first) under `token_budget`
-        (~4 chars/token) and records the query in the session journal.
+                           min_strength: float = 0.3, max_depth: int = 3,
+                           explain: bool = False, incoming: bool = False, edge_equals: dict | None = None,
+                           include_seeds: bool = True, max_neighbors: int | None = None,
+                           traversal_weight_property: str | None = None) -> dict:
+        """Pack ranked KG passages within an estimated token budget (~4 chars/token).
 
-        Assumes the indexed (single-id) KG: each hit's ``.node`` is an int. The
-        sharded graph's ``(shard, local)`` tuple ids are not supported here.
+        Use explain to include the starting node, path, weights and channel ranks.
+        incoming follows edges in reverse, preserving stored endpoints.
+        edge_equals applies exact typed property checks to each hop. Disable
+        include_seeds for linked evidence only. max_neighbors optionally caps
+        non-seed candidates before ranking. Session tracking uses single-graph ids.
         """
         denied = self._require("operator")
         if denied:
@@ -2489,32 +2492,63 @@ class GrapApplication:
         if not kg:
             return {"status": "error", "message": "no Knowledge Graph loaded"}
         try:
-            results = kg.search_and_traverse_hybrid(
-                query, max_results=max_results, min_strength=min_strength, max_depth=max_depth
-            )
+            stats = None
+            extended = (explain or incoming or edge_equals or not include_seeds
+                        or max_neighbors is not None or traversal_weight_property is not None)
+            if extended or hasattr(kg, "retrieve"):
+                report = kg.retrieve(pygrap.RetrievalQuery(
+                    query, limit=max_results, min_strength=min_strength, max_depth=max_depth,
+                    incoming=incoming, edge_equals=edge_equals, include_seeds=include_seeds,
+                    max_neighbors=max_neighbors,
+                    traversal_weight_property=traversal_weight_property,
+                ))
+                results = report["hits"]
+                if extended:
+                    stats = report["stats"]
+            else:
+                # Compatibility for adapters that only support the original compact query.
+                results = [
+                    {"node": hit.node, "text": hit.text, "fused_score": hit.fused_score}
+                    for hit in kg.search_and_traverse_hybrid(
+                        query, max_results=max_results, min_strength=min_strength, max_depth=max_depth
+                    )
+                ]
             self.session.record_query(query, len(results))
             bundle = []
             used = 0
-            for r in results:
-                text = getattr(r, "text", "") or ""
-                toks = max(1, len(text) // self._CHARS_PER_TOKEN)
+            for hit in results:
+                node = hit["node"]
+                text = hit["text"] or ""
+                row = {"node": node, "text": text, "score": round(hit["fused_score"], 4)}
+                chars = len(text)
+                if explain:
+                    evidence = {key: hit[key] for key in (
+                        "seed", "path", "text_score", "vector_score", "graph_strength",
+                        "centrality_score", "fused_score", "channel_ranks",
+                    )}
+                    # Pack an entire explanation or skip this hit. A partial
+                    # route could misrepresent the relationship to the seed.
+                    chars += len(json.dumps(evidence, ensure_ascii=False))
+                    row["evidence"] = evidence
+                toks = max(1, (chars + self._CHARS_PER_TOKEN - 1) // self._CHARS_PER_TOKEN)
                 if used + toks > token_budget:
                     continue
-                try:
-                    label = kg.get_node_label(r.node)
-                except Exception:
-                    label = None
-                bundle.append({"node": r.node, "label": label,
-                               "score": round(getattr(r, "fused_score", 0.0), 4), "text": text})
-                try:
-                    self.session.record_node_access(r.node, "get_context_bundle")
-                except Exception:
-                    pass
+                if "label" in hit:
+                    row["label"] = hit["label"]
+                else:
+                    row["label"] = getattr(kg, "get_node_label", lambda _: None)(node)
+                bundle.append(row)
+                if isinstance(node, int):
+                    self.session.record_node_access(node, "get_context_bundle")
                 used += toks
-            return {"status": "ok", "query": query, "count": len(bundle),
-                    "tokens_used": used, "token_budget": token_budget,
-                    "tokens_remaining": max(0, token_budget - used),
-                    "truncated": len(bundle) < len(results), "bundle": bundle}
+            response = {"status": "ok", "query": query, "count": len(bundle),
+                        "tokens_used": used, "token_budget": token_budget,
+                        "tokens_remaining": max(0, token_budget - used),
+                        "truncated": len(bundle) < len(results), "bundle": bundle}
+            if stats is not None:
+                response["retrieval"] = stats
+                response["truncated"] |= stats["neighbors_truncated"]
+            return response
         except Exception as e:
             logger.exception("get_context_bundle failed")
             return {"status": "error", "message": str(e)}

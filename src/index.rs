@@ -13,13 +13,6 @@ use crate::ids::NodeId;
 use crate::properties::PropertyValue;
 use crate::GraphError;
 
-/// (fused score, per-channel (name, 1-based rank)) for one node.
-/// Used internally by [`IndexedKnowledgeGraph::fuse_combined`] in the RRF arm.
-type FusedEntry = (f64, Vec<(&'static str, u32)>);
-
-// The on-disk text index lives as a sibling module when the feature is enabled.
-// Declared from lib.rs to keep the file at src/on_disk_text_index.rs.
-
 // ============================================================================
 // Tokenizer
 // ============================================================================
@@ -1302,7 +1295,7 @@ impl IndexedKnowledgeGraph {
     /// The unmasked result is memoized in `pagerank_cache` and invalidated by
     /// any topology mutation. Masked queries are always computed fresh (they are
     /// rare and parameterised).
-    fn pagerank_cached(&self, mask: Option<u64>) -> Vec<f64> {
+    pub(crate) fn pagerank_cached(&self, mask: Option<u64>) -> Vec<f64> {
         if mask.is_none() {
             if let Some(pr) = self.pagerank_cache.lock().unwrap().as_ref() {
                 return pr.clone();
@@ -1313,123 +1306,6 @@ impl IndexedKnowledgeGraph {
             *self.pagerank_cache.lock().unwrap() = Some(pr.clone());
         }
         pr
-    }
-
-    /// Fuse an already-built candidate list and re-rank it.
-    ///
-    /// `vector_w`/`centrality_w` of `0.0` disable those channels.
-    /// The centrality channel is only built when `centrality_w > 0.0`.
-    /// Sorts by fused score descending and truncates to `max_results`.
-    fn fuse_combined<'a>(
-        &self,
-        mut combined: Vec<CombinedResult<'a>>,
-        weights: HybridWeights,
-        max_results: usize,
-    ) -> Vec<CombinedResult<'a>> {
-        let HybridWeights {
-            text: text_w,
-            vector: vector_w,
-            graph: graph_w,
-            centrality: centrality_w,
-            mode,
-            ..
-        } = weights;
-        // Free (non-capturing) helper: rank a channel by a raw score.
-        fn rank_by(
-            combined: &[CombinedResult],
-            key: impl Fn(&CombinedResult) -> f64,
-        ) -> Vec<crate::NodeId> {
-            let mut idx: Vec<usize> = (0..combined.len()).collect();
-            idx.sort_by(|&i, &j| {
-                key(&combined[j])
-                    .partial_cmp(&key(&combined[i]))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| {
-                        combined[i]
-                            .graph_result
-                            .node_id
-                            .cmp(&combined[j].graph_result.node_id)
-                    })
-            });
-            idx.into_iter()
-                .filter(|&i| key(&combined[i]) > 0.0)
-                .map(|i| combined[i].graph_result.node_id)
-                .collect()
-        }
-
-        match mode {
-            FusionMode::Linear => {
-                for r in combined.iter_mut() {
-                    r.fused_score = r.text_score * text_w
-                        + r.vector_score * vector_w
-                        + r.graph_strength * graph_w;
-                }
-            }
-            FusionMode::Rrf { k } => {
-                use crate::ranking::{rrf_fuse, RankedChannel};
-                let mut channels = vec![
-                    RankedChannel {
-                        name: "text",
-                        weight: text_w,
-                        ranked: rank_by(&combined, |r| r.text_score),
-                    },
-                    RankedChannel {
-                        name: "vector",
-                        weight: vector_w,
-                        ranked: rank_by(&combined, |r| r.vector_score),
-                    },
-                    RankedChannel {
-                        name: "graph",
-                        weight: graph_w,
-                        ranked: rank_by(&combined, |r| r.graph_strength),
-                    },
-                ];
-                if centrality_w > 0.0 {
-                    let pr = self.pagerank_cached(None);
-                    let mut idx: Vec<usize> = (0..combined.len()).collect();
-                    idx.sort_by(|&i, &j| {
-                        let (ni, nj) = (
-                            combined[i].graph_result.node_id.0 as usize,
-                            combined[j].graph_result.node_id.0 as usize,
-                        );
-                        pr.get(nj)
-                            .unwrap_or(&0.0)
-                            .partial_cmp(pr.get(ni).unwrap_or(&0.0))
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                            .then_with(|| ni.cmp(&nj))
-                    });
-                    let ranked: Vec<crate::NodeId> = idx
-                        .into_iter()
-                        .map(|i| combined[i].graph_result.node_id)
-                        .collect();
-                    channels.push(RankedChannel {
-                        name: "centrality",
-                        weight: centrality_w,
-                        ranked,
-                    });
-                }
-                let fused = rrf_fuse(&channels, k);
-                let pos: HashMap<crate::NodeId, FusedEntry> = fused
-                    .into_iter()
-                    .map(|f| (f.node, (f.score, f.ranks)))
-                    .collect();
-                for r in combined.iter_mut() {
-                    if let Some((score, ranks)) = pos.get(&r.graph_result.node_id) {
-                        r.fused_score = *score;
-                        r.channel_ranks = ranks.clone();
-                    }
-                }
-            }
-        }
-
-        combined.sort_by(|a, b| {
-            b.fused_score
-                .partial_cmp(&a.fused_score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.graph_result.node_id.cmp(&b.graph_result.node_id))
-        });
-        combined.truncate(max_results);
-        combined
     }
 
     /// High-level "text + graph" query.
@@ -1454,80 +1330,26 @@ impl IndexedKnowledgeGraph {
         max_results: usize,
         weights: FusionWeights,
     ) -> Vec<CombinedResult<'_>> {
-        let text_results = self.text_index.search(text_query, max_seeds);
-
-        if text_results.is_empty() {
-            return Vec::new();
-        }
-
-        let seed_ids: Vec<NodeId> = text_results.iter().map(|(id, _)| *id).collect();
-
-        // Build a quick lookup for seed text scores
-        let seed_scores: std::collections::HashMap<NodeId, f64> =
-            text_results.iter().map(|(id, sc)| (*id, *sc)).collect();
-
-        let mut builder = self
-            .graph
-            .find()
-            .from_nodes(&seed_ids)
-            .min_strength(min_strength)
-            .depth(max_depth)
-            .limit(max_results);
-
-        for name in property_names {
-            builder = builder.with_property(name);
-        }
-
-        let graph_results = builder.execute_with_text();
-
-        // Build candidates with raw scores; fusion is delegated to fuse_combined.
-        let combined: Vec<CombinedResult> = graph_results
-            .into_iter()
-            .map(|(gr, text)| {
-                let text_score = seed_scores.get(&gr.node_id).copied().unwrap_or(0.0);
-                let graph_strength = gr.cumulative_strength;
-
-                CombinedResult {
-                    text_score,
-                    vector_score: 0.0,
-                    graph_strength,
-                    fused_score: 0.0,
-                    graph_result: gr,
-                    text,
-                    channel_ranks: Vec::new(),
-                }
-            })
-            .collect();
-
-        self.fuse_combined(
-            combined,
-            HybridWeights {
-                text: weights.text,
-                vector: 0.0,
-                graph: weights.graph,
-                centrality: 0.0,
-                mode: weights.mode,
-                traversal_weight_property: None,
-            },
-            max_results,
+        self.retrieve(
+            &crate::RetrievalQuery {
+                max_seeds,
+                min_strength,
+                max_depth,
+                limit: max_results,
+                weights: weights.into(),
+                ..crate::RetrievalQuery::new(text_query)
+            }
+            .require(property_names),
         )
+        .combined()
     }
 
     /// High-level hybrid "text + vector + graph" query.
     ///
-    /// Seed selection strategy (Phase 2 integration):
-    /// 1. Always runs BM25 text search for high-quality textual seeds.
-    /// 2. If a `vector` is provided **and** a `VectorIndex` (HNSW or brute-force) exists,
-    ///    we also pull approximate nearest neighbors from the vector index as additional seeds.
-    /// 3. The union of text + vector seeds is used to start graph traversal.
-    /// 4. Final ranking uses three-way fusion via [`HybridWeights`] (text / vector / graph).
-    ///
-    /// Nodes proposed directly by the ANN get a strong pre-computed `vector_score`.
-    /// Nodes reached only through graph expansion still receive a `vector_score` via
-    /// on-the-fly cosine if they have an embedding stored.
-    ///
-    /// When `vector` is `None` (or no vector index is present), behavior is identical
-    /// to the non-hybrid `search_and_traverse`.
+    /// Selects at most `max_seeds` from each channel, traverses their union,
+    /// and applies `max_results` after fusion. Linked nodes with embeddings
+    /// receive cosine scores even if they were outside the vector seed list.
+    /// See [`Self::retrieve`] for typed edge filters and per-hop evidence.
     #[expect(
         clippy::too_many_arguments,
         reason = "retain the established positional query API for callers"
@@ -1543,95 +1365,19 @@ impl IndexedKnowledgeGraph {
         max_results: usize,
         weights: HybridWeights,
     ) -> Vec<CombinedResult<'_>> {
-        // Named constants make the budget arithmetic self-documenting.
-        const MIN_VECTOR_CANDIDATES: usize = 8;
-        const VECTOR_OVERSAMPLE: usize = 2;
-
-        let text_results = self.text_index.search(text_query, max_seeds);
-        let text_seed_scores: HashMap<NodeId, f64> = text_results.into_iter().collect();
-
-        let vector_budget = max_seeds.max(MIN_VECTOR_CANDIDATES) * VECTOR_OVERSAMPLE;
-        let mut vector_seed_scores: HashMap<NodeId, f64> = HashMap::with_capacity(vector_budget);
-
-        if let Some(qvec) = vector {
-            if let Some(vidx) = &self.vector_index {
-                for (node, sim) in vidx.search(qvec, vector_budget) {
-                    // Keep the highest similarity if the same node appears twice.
-                    let entry = vector_seed_scores.entry(node).or_insert(0.0);
-                    if sim > *entry {
-                        *entry = sim;
-                    }
-                }
+        self.retrieve(
+            &crate::RetrievalQuery {
+                max_seeds,
+                min_strength,
+                max_depth,
+                limit: max_results,
+                vector,
+                weights,
+                ..crate::RetrievalQuery::new(text_query)
             }
-        }
-
-        // Build the union of text + vector seeds as a single deduped list.
-        let all_seeds: Vec<NodeId> = text_seed_scores
-            .keys()
-            .chain(
-                vector_seed_scores
-                    .keys()
-                    .filter(|k| !text_seed_scores.contains_key(k)),
-            )
-            .copied()
-            .collect();
-
-        if all_seeds.is_empty() {
-            return Vec::new();
-        }
-
-        let mut builder = self
-            .graph
-            .find()
-            .from_nodes(&all_seeds)
-            .min_strength(min_strength)
-            .depth(max_depth)
-            .limit(max_results);
-
-        for name in property_names {
-            builder = builder.with_property(name);
-        }
-
-        if let Some(ref prop) = weights.traversal_weight_property {
-            builder = builder.weight_by_property(prop);
-        }
-
-        let graph_results = builder.execute_with_text();
-
-        let combined: Vec<CombinedResult> = graph_results
-            .into_iter()
-            .map(|(gr, text)| {
-                let node = gr.node_id;
-
-                let text_score = text_seed_scores.get(&node).copied().unwrap_or(0.0);
-
-                // Prefer the pre-computed ANN score; fall back to on-the-fly cosine
-                // for nodes reached only through graph expansion.
-                let vector_score = if let Some(precomputed) = vector_seed_scores.get(&node) {
-                    *precomputed
-                } else if let Some(qvec) = vector {
-                    self.read_embedding(node)
-                        .map(|node_vec| cosine_similarity(qvec, &node_vec))
-                        .unwrap_or(0.0)
-                } else {
-                    0.0
-                };
-
-                let graph_strength = gr.cumulative_strength;
-
-                CombinedResult {
-                    text_score,
-                    vector_score,
-                    graph_strength,
-                    fused_score: 0.0,
-                    graph_result: gr,
-                    text,
-                    channel_ranks: Vec::new(),
-                }
-            })
-            .collect();
-
-        self.fuse_combined(combined, weights, max_results)
+            .require(property_names),
+        )
+        .combined()
     }
 
     /// Like `search_and_traverse_hybrid` but with sensible default [`HybridWeights`].
@@ -1709,62 +1455,19 @@ impl IndexedKnowledgeGraph {
         max_results: usize,
         weights: FusionWeights,
     ) -> Vec<CombinedResult<'_>> {
-        let text_results = self.text_index.phrase_search(phrase, max_gap, max_seeds);
-
-        if text_results.is_empty() {
-            return Vec::new();
-        }
-
-        let seed_ids: Vec<NodeId> = text_results.iter().map(|(id, _)| *id).collect();
-
-        let seed_scores: std::collections::HashMap<NodeId, f64> =
-            text_results.iter().map(|(id, sc)| (*id, *sc)).collect();
-
-        let mut builder = self
-            .graph
-            .find()
-            .from_nodes(&seed_ids)
-            .min_strength(min_strength)
-            .depth(max_depth)
-            .limit(max_results);
-
-        for name in property_names {
-            builder = builder.with_property(name);
-        }
-
-        let graph_results = builder.execute_with_text();
-
-        // Build candidates with raw scores; fusion is delegated to fuse_combined.
-        let combined: Vec<CombinedResult> = graph_results
-            .into_iter()
-            .map(|(gr, text)| {
-                let text_score = seed_scores.get(&gr.node_id).copied().unwrap_or(0.0);
-                let graph_strength = gr.cumulative_strength;
-
-                CombinedResult {
-                    text_score,
-                    vector_score: 0.0,
-                    graph_strength,
-                    fused_score: 0.0,
-                    graph_result: gr,
-                    text,
-                    channel_ranks: Vec::new(),
-                }
-            })
-            .collect();
-
-        self.fuse_combined(
-            combined,
-            HybridWeights {
-                text: weights.text,
-                vector: 0.0,
-                graph: weights.graph,
-                centrality: 0.0,
-                mode: weights.mode,
-                traversal_weight_property: None,
-            },
-            max_results,
+        self.retrieve(
+            &crate::RetrievalQuery {
+                max_seeds,
+                min_strength,
+                max_depth,
+                limit: max_results,
+                phrase_gap: Some(max_gap),
+                weights: weights.into(),
+                ..crate::RetrievalQuery::new(phrase)
+            }
+            .require(property_names),
         )
+        .combined()
     }
 
     /// Convenience wrapper that uses [`FusionWeights::default()`].

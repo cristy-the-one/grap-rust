@@ -2,7 +2,19 @@
 
 **A Rust-native, read-optimized knowledge graph engine for interconnected text documents.**
 
-grap is built for the specific workload of *storing rich text nodes* and *retrieving them by traversing property-weighted relationships* with excellent pruning and hybrid text+graph ranking.
+Search for a passage, follow typed relationships in either direction and inspect
+the evidence behind each hit. The same Rust engine handles local and sharded
+graphs, including paths that cross shards.
+
+**Try a traceability question** with `cargo run --example traceability`.
+Which tests verify a 300 ms heartbeat requirement? The example finds the
+299 ms and 300 ms cases and excludes a note that merely mentions the requirement.
+It uses synthetic data and runs without a model or a service.
+
+The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
+including ranking changes and the limits of sharded text scoring.
+
+## Architecture and project history
 
 Its architecture starts with [`core_graph_design.md`](./core_graph_design.md).
 The current [engine contracts and measured improvements](docs/engine-improvement-2026-09.md)

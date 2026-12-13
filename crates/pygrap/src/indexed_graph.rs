@@ -418,6 +418,17 @@ impl IndexedKnowledgeGraph {
         Ok(results.into_iter().map(TraversalResult::from).collect())
     }
 
+    /// Retrieve a dictionary containing ranked hits, per-hop evidence and query stats.
+    fn retrieve<'py>(
+        &self,
+        py: Python<'py>,
+        query: &crate::retrieval::RetrievalQuery,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let request = query.request();
+        let report = py.allow_threads(|| self.inner.retrieve(&request));
+        crate::retrieval::to_python(py, report, |node| node.0)
+    }
+
     /// Perform hybrid text + graph search.
     #[pyo3(signature = (
         query,
@@ -488,7 +499,7 @@ impl IndexedKnowledgeGraph {
     /// and fused using the supplied weights.
     ///
     /// If `traversal_weight_property` is set to a property name (e.g. `"confidence"`),
-    /// edges that carry that property will be prioritised during BFS expansion.
+    /// edges that carry that property will be prioritised during best-first expansion.
     #[pyo3(signature = (
         query,
         vector = None,
@@ -756,6 +767,7 @@ impl IndexedKnowledgeGraph {
     }
 
     /// On exit, try to save the graph if it has a path.
+    #[pyo3(signature = (_exc_type=None, _exc_value=None, _traceback=None))]
     fn __exit__(
         &mut self,
         py: Python<'_>,
