@@ -12,6 +12,9 @@ no reference implementation, internal field values or oracle state names.
 The Rust parser finds the private fields and dispatch method to replace
 in an isolated build. The original source, laws and exit code stay intact.
 
+To check a design beyond the training depth, use [controller proofs](controller-proofs.md).
+Confirmed failures become new inputs for later candidates.
+
 ## Compare two models
 
 [Build pygrap from this checkout](instrumentation.md#build-the-python-extension).

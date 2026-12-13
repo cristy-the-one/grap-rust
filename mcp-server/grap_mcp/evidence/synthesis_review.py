@@ -1,5 +1,6 @@
 """Offline review of inferred state, rejected hypotheses and separately measured Rust results."""
 
+from collections import Counter
 from html import escape
 
 from .diagnosis_review import _events, _link
@@ -48,14 +49,45 @@ def _search(data):
         yield '</div></details>'
 
 
+def _proof(plan):
+    proof = plan["proof"]
+    if proof["state"] == "proved":
+        yield f'<article class="ok"><b>#{plan["rank"]} · All modeled histories</b>'
+        for key, counts in proof["models"].items():
+            yield (f'<p><strong>{escape(key)}</strong> · {counts["states"]} reachable regions · '
+                   f'{counts["checks"]} transition checks · {counts["overflow"]} excluded by clock range</p>')
+        yield (f'<p>{_link(proof["certificate"], "Checkable certificate")} · '
+               f'{_link(plan["source"], "Generated Rust")} · {_link(plan["patch"], "Verified patch")} · '
+               f'{_link(plan["suite"]["report"], "Build report")}</p></article>')
+    elif proof["state"] == "counterexample":
+        ex = proof["counterexample"]
+        rows = ex["steps"]
+        last = rows[-1]
+        counts = Counter(r["event"] for r in rows[:-1])
+        prefix = ", ".join(f"{n} × {escape(e)}" for e, n in counts.items())
+        yield (f'<article><b>#{plan["rank"]} · Failed after {len(rows)} events · Reproduced twice</b>'
+               f'<p>Law <strong>{escape(ex["law"])}</strong> · Training depth {ex["depth"]} · '
+               f'Prior inputs · {prefix or "None"}</p>'
+               f'<p><code>{escape(last["event"])}@{last["us"]}</code> µs returned '
+               f'<strong>{ex["actual"]}</strong>, expected <strong>{last["expect"]}</strong>. '
+               f'{plan["remaining_fits"]} update policies fit after adding this history.</p>'
+               f'<details><summary>Full sequence in µs</summary><div class="history">'
+               f'<code>{_events(rows)}</code></div></details>'
+               f'<p>{_link(plan["source"], "Rejected Rust")} · {_link(ex["source"], "Replay test")} · '
+               f'{_link(ex["logs"][0], "Run 1")} · {_link(ex["logs"][1], "Run 2")}</p></article>')
+    else:
+        yield (f'<article><b>#{plan["rank"]} · Proof incomplete · Patch withheld</b>'
+               f'<p>{escape(plan["reason"])}</p></article>')
+
+
 def _candidates(data):
     plans = data["candidates"]
     if not plans:
         return
-    yield (f'<h3>Selected for compilation · {len(plans)} of {data["fits"]}</h3>'
+    yield (f'<h3>Selected for compilation · {len(plans)} designs · {data["fits"]} initial policies fit</h3>'
            '<p>Stamp stores the current time. Refresh updates a timestamp only when one is present. '
            'Clear restores the initial value.</p>')
-    yield '<div class="timeline"><table><thead><tr><th>Event</th>'
+    yield '<div class="timeline"><table class="policies"><thead><tr><th>Event</th>'
     for plan in plans:
         yield f'<th>#{plan["rank"]} · {escape(plan["family"])}</th>'
     yield '</tr></thead><tbody>'
@@ -68,10 +100,16 @@ def _candidates(data):
         yield '</tr>'
     yield '</tbody></table></div>'
     if "cases" in data:
-        yield (f'<p>Verification covers {data["cases"]} cases across all supplied laws and '
-               f'{len(data["checks"])} tests run twice per build. Patches are separate alternatives.</p>')
+        yield (f'<p>Each build starts with {data["cases"]} cases across all supplied laws. '
+               'Every selected test runs twice. Patches are separate alternatives.</p>')
+    if "proof_limit" in data:
+        yield (f'<h3>Beyond the training depth</h3><p>Up to {data["proof_limit"]} regions per design. '
+               'A certificate covers the generated controller on every history allowed by the transition '
+               'tables, including loops, up to the nonwrapping u64 clock limit. Other inputs remain unspecified.</p>')
     for plan in plans:
-        if plan["state"] == "verified":
+        if "proof" in plan:
+            yield from _proof(plan)
+        elif plan["state"] == "verified":
             yield (f'<article class="ok"><b>#{plan["rank"]} · Passed twice</b>'
                    f'<p>{_link(plan["source"], "Generated Rust")} · {_link(plan["patch"], "Verified patch")} · '
                    f'{_link(plan["suite"]["report"], "Build report")}</p></article>')
@@ -111,14 +149,14 @@ def _question(trial):
     yield '</p></article>'
 
 
-def synthesis_review(reports):
+def synthesis_review(reports, laws):
     yield ('<h2 id="synthesis">State synthesis</h2>'
-           '<p>These experiments leave the original verdict unchanged. Results cover the supplied finite model '
-           'and the searched controller families.</p>')
+           '<p>These experiments leave the original verdict unchanged. Each design is evaluated separately.</p>')
     if not reports:
         yield '<p>No state machine laws were supplied.</p>'
     for data in reports:
-        yield (f'<details open><summary><span>{escape(data["state"].capitalize())}</span>'
+        css = ' class="done"' if data["state"] == "verified" else ""
+        yield (f'<details open{css}><summary><span>{escape(data["state"].capitalize())}</span>'
                f'{escape(data["function"])}</summary><section>')
         if "reason" in data:
             yield f'<p>{escape(data["reason"])}</p>'
@@ -126,6 +164,20 @@ def synthesis_review(reports):
             yield (f'<p>Conflicting requirements for <code>{_events(conflict["inputs"])}</code> '
                    f'give outputs {escape(str(conflict["expected"]))}.</p>')
         if data.get("families"):
+            if "proof_limit" in data:
+                yield '<details><summary>Exact transition tables covered by the proof search</summary>'
+                for key in data["laws"]:
+                    initial = escape(laws[key]["model"]["initial"])
+                    yield (f'<div class="history"><b>{escape(key)}</b> · Initial state {initial}'
+                           '<div class="timeline"><table>')
+                    yield ('<thead><tr><th>From</th><th>Event</th><th>Delay (µs)</th>'
+                           '<th>Required output</th><th>To</th></tr></thead><tbody>')
+                    for row in laws[key]["model"]["transitions"]:
+                        yield (f'<tr><td>{escape(row["from"])}</td><td>{escape(row["event"])}</td>'
+                               f'<td>{row.get("after_us", 0)}</td><td>{row["expect"]}</td>'
+                               f'<td>{escape(row["to"])}</td></tr>')
+                    yield '</tbody></table></div></div>'
+                yield '</details>'
             yield from _search(data)
             yield from _candidates(data)
         if trial := data.get("comparison"):

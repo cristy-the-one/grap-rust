@@ -21,6 +21,8 @@ section p{margin:4px 0 10px}section article{padding:2px 14px;margin-bottom:8px}
 .timeline table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 .timeline td,.timeline th{padding:9px 12px;text-align:left;border-bottom:1px solid #e1eaef;white-space:nowrap}
 .timeline th{background:#e8f1f5;color:#244a5e;font-size:13px}
+.timeline .policies td:not(:first-child){white-space:normal;min-width:190px;vertical-align:top}
+.timeline .policies td:first-child{width:9%}
 .mismatch{background:#fff1df;color:#8f390a;font-weight:650}
 .fits{background:#dff5ee;color:#125948;font-weight:650}
 .history{padding:14px 18px}.history p:last-child{margin-bottom:0}
@@ -147,7 +149,12 @@ def render_challenge(data):
         else:
             stats.append((0, "Earlier linked tests"))
         failures = sum("witness" in law for law in laws.values())
-        stats.append((failures, "Counterexample" if failures == 1 else "Counterexamples"))
+        if any("proof_limit" in d for d in data.get("synthesis", [])):
+            proofs = [p.get("proof", {}).get("state") for d in data["synthesis"] for p in d["candidates"]]
+            stats.extend([(failures, "Original failures"), (proofs.count("counterexample"), "Refuted by replay"),
+                          (proofs.count("proved"), "Certified designs")])
+        else:
+            stats.append((failures, "Counterexample" if failures == 1 else "Counterexamples"))
     if rows:
         stats.append((sum(r["state"] in ("first", "additional") for r in rows), "New detections"))
     body = [f"""<!doctype html><html lang="en"><meta charset="utf-8">
@@ -173,7 +180,7 @@ def render_challenge(data):
     for issue in data.get("issues", []):
         body.append(f'<article><b>Incomplete evidence</b><p>{escape(issue)}</p></article>')
     if "synthesis" in data:
-        body.extend(synthesis_review(data["synthesis"]))
+        body.extend(synthesis_review(data["synthesis"], laws))
     body.append('<h2>Requirements and observations</h2>')
     for key, law in sorted(laws.items(), key=lambda item: "witness" not in item[1]):
         body.extend(_law(key, law, data["claims"][law["requirement"]]))

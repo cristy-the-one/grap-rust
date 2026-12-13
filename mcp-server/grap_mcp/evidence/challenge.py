@@ -16,6 +16,7 @@ from .impact_archive import read_campaign
 from .impact_campaign import campaign, save
 from .law_verdict import outcome as _outcome
 from .state_reduction import reduce_failures
+from .state_product import MAX_STATES
 from .synthesis import record_synthesis, synthesize as synthesize_states
 
 
@@ -103,7 +104,8 @@ def _status(result, report, generated, checks):
 
 def challenge(project, profile, rules, folder, *, run=False, mutate=(), template=None, limit=16, timeout=10,
               shrink_limit=32, diagnose=False, diagnosis_limit=8, distinguish=False, probe_limit=32,
-              generalize=False, generalize_limit=128, synthesize=False, synthesis_limit=2):
+              generalize=False, generalize_limit=128, synthesize=False, synthesis_limit=2,
+              prove=False, proof_limit=4096):
     """Build a test-only candidate and keep its observations separate from injected edits."""
     if type(shrink_limit) is not int or not 1 <= shrink_limit <= 512:
         raise ValueError("shrink limit must be between 1 and 512")
@@ -115,6 +117,8 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
         raise ValueError("generalization limit must be between 1 and 512")
     if type(synthesis_limit) is not int or not 1 <= synthesis_limit <= 8:
         raise ValueError("synthesis limit must be between 1 and 8")
+    if type(proof_limit) is not int or not 1 <= proof_limit <= MAX_STATES:
+        raise ValueError(f"proof limit must be between 1 and {MAX_STATES}")
     links, profile_ref = load_links(project, profile)
     laws, law_ref, rust = compile_laws(project, links, rules)
     generated = {law["test"]: key for key, law in laws.items()}
@@ -180,8 +184,9 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
         diagnose_failures(project, links, rules, result, checks, evidence, timeout, lock, diagnosis_limit,
                           probe_limit=probe_limit if distinguish or generalize else None,
                           generalize_limit=generalize_limit if generalize else None)
-    if synthesize:
+    if synthesize or prove:
         synthesize_states(project, links, rules, result, checks, evidence, timeout,
-                          report.get("lock_sha256") if run else None, synthesis_limit, distinguish or generalize)
+                          report.get("lock_sha256") if run else None, synthesis_limit, distinguish or generalize,
+                          proof_limit=proof_limit if prove else None)
     _record(result, nodes, evidence / "graph")
     return result

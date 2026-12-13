@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from . import state_inference, state_rust
+from . import state_certificate, state_inference, state_proof, state_rust
 from .cargo_laws import SOURCE, TARGET, compile_laws, rust_source, write_suite
 from .cargo_project import digest, source_patch
 from .diagnosis import CheckedSuite
@@ -47,12 +47,12 @@ def _prepare(suite, project, result, folder, data):
     return base
 
 
-def _verify(suite, base, data, layout, plan, folder):
+def _verify(suite, base, data, layout, plan, folder, project, result):
     path = data["path"]
     candidate = state_rust.implement(base, data["function"], layout, plan)
     plan["source_sha256"] = candidate.hashes[path]
     run = plan["suite"] = {}
-    pairs = suite.run(candidate, data["checks"], folder, run)
+    pairs = suite.run(candidate, [*data["checks"], *plan.get("refinements", [])], folder, run)
     plan["tests"] = []
     for name, pair in pairs.items():
         a, b = pair["trials"]
@@ -74,12 +74,49 @@ def _verify(suite, base, data, layout, plan, folder):
     patch = source_patch(base, {path: candidate.files[path]})
     if not patch:
         raise ValueError("the candidate does not change this source")
-    dest = folder / "verified.patch"
-    dest.write_bytes(patch)
     source = folder / "implementation.rs"
     source.write_bytes(candidate.files[path])
-    plan.update(state="verified", source=source.relative_to(suite.evidence).as_posix(),
-                patch=dest.relative_to(suite.evidence).as_posix(), patch_sha256=digest(patch))
+    plan["source"] = source.relative_to(suite.evidence).as_posix()
+    if "proof_limit" in data:
+        extra = state_proof.prove(suite, project, result, data, plan, candidate, patch, folder)
+        if extra:
+            return extra
+    dest = folder / "verified.patch"
+    dest.write_bytes(patch)
+    plan.update(state="verified", patch=dest.relative_to(suite.evidence).as_posix(), patch_sha256=digest(patch))
+
+
+def _experiments(suite, project, result, data, layout, laws, folder):
+    base = _prepare(suite, project, result, folder, data)
+    pending = data["candidates"]
+    data["candidates"] = tried = []
+    histories, tests = [], []
+    while pending and len(tried) < data["limit"]:
+        plan = pending.pop(0)
+        tried.append(plan)
+        plan["rank"] = len(tried)
+        if tests:
+            plan["refinements"] = list(tests)
+        try:
+            extra = _verify(suite, base, data, layout, plan, folder / f'candidate-{plan["rank"]}', project, result)
+        except ValueError as exc:
+            plan.update(state="incomplete", reason=str(exc))
+            continue
+        if extra:
+            # Only a twice-reproduced, model-legal mismatch can steer later builds.
+            ex = plan["proof"]["counterexample"]
+            base = base.with_test_sources(extra)
+            tests.append(ex["test"])
+            histories.append(dict(steps=ex["steps"]))
+            data["sources"][ex["source"]] = ex["source_sha256"]
+            refined = state_inference.infer([*laws, dict(cases=histories)], data["limit"])
+            if refined["state"] == "conflict":
+                plan["remaining_fits"] = 0
+                data["conflict"] = refined["conflict"]
+                break
+            plan["remaining_fits"] = refined["fits"]
+            previous = [state_certificate.program(p) for p in tried]
+            pending = [p for p in refined["candidates"] if state_certificate.program(p) not in previous]
 
 
 def _compare(suite, project, laws, data, layout, plans, folder):
@@ -101,7 +138,7 @@ def _compare(suite, project, laws, data, layout, plans, folder):
         trial["reason"] = str(exc)
 
 
-def synthesize(project, links, rules, result, checks, evidence, timeout, lock, limit, compare):
+def synthesize(project, links, rules, result, checks, evidence, timeout, lock, limit, compare, *, proof_limit=None):
     """Infer once per method across all its library laws. Never adopt an exploratory answer."""
     groups = defaultdict(list)
     for key, law in result["laws"].items():
@@ -111,6 +148,8 @@ def synthesize(project, links, rules, result, checks, evidence, timeout, lock, l
     suite = None
     for (function, driver), keys in sorted(groups.items()):
         data = dict(function=function, laws=keys, limit=limit, candidates=[])
+        if proof_limit is not None:
+            data["proof_limit"] = proof_limit
         reports.append(data)
         if driver != "library":
             data.update(state="unsupported", reason="state synthesis requires the library driver")
@@ -138,15 +177,11 @@ def synthesize(project, links, rules, result, checks, evidence, timeout, lock, l
             if not data["candidates"] or result["state"] == "preview":
                 continue
             folder = evidence / "synthesis" / keys[0]
-            base = _prepare(suite, project, result, folder, data)
-            for plan in data["candidates"]:
-                try:
-                    _verify(suite, base, data, layout, plan, folder / f'candidate-{plan["rank"]}')
-                except ValueError as exc:
-                    plan.update(state="incomplete", reason=str(exc))
+            _experiments(suite, project, result, data, layout, laws, folder)
             verified = [p for p in data["candidates"] if p["state"] == "verified"]
             incomplete = any(p["state"] == "incomplete" for p in data["candidates"])
-            data.update(verified=len(verified), state="verified" if verified else "incomplete" if incomplete else "refuted")
+            state = "conflict" if "conflict" in data else "incomplete" if incomplete else "refuted"
+            data.update(verified=len(verified), state="verified" if verified else state)
             if compare and len(verified) > 1:
                 _compare(suite, project, laws, data, layout, verified, folder / "comparison")
         except ValueError as exc:
@@ -156,9 +191,16 @@ def synthesize(project, links, rules, result, checks, evidence, timeout, lock, l
 def record_synthesis(graph, result, tests):
     additional = {}
     for data in result.get("synthesis", []):
+        examples = {}
         for plan in data["candidates"]:
             label = f'{data["function"]} / {plan["family"]} / {plan["rank"]}'
             node = plan["node"] = graph.add_node(label, "StateCandidate")
+            state_proof.record_proof(graph, result, plan)
+            for name in plan.get("refinements", []):
+                graph.add_edge(node, examples[name], 1.0, dict(role="refined_from"))
+            if plan.get("proof", {}).get("state") == "counterexample":
+                example = plan["proof"]["counterexample"]
+                examples[example["test"]] = example["node"]
             for key in data["laws"]:
                 graph.add_edge(result["laws"][key]["node"], node, 1.0,
                                dict(role="synthesized", state=plan["state"], family=plan["family"],

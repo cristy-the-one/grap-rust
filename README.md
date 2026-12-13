@@ -73,6 +73,12 @@ Grap learns a timestamp rule from timed histories, compiles competing Rust
 implementations and checks each twice. Two designs pass all 185 cases.
 A pulse before the first arm reveals the next unanswered question.
 
+**Check every modeled history** with [controller proofs](docs/controller-proofs.md).
+In a sparser model, 81 passing cases hide failures at events 62 and 92.
+Grap replays both on compiled Rust, refines its search, then emits a
+certificate for the next design. Restoring one missing timing boundary
+shows exactly where that guarantee ends.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.
