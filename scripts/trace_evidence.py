@@ -18,18 +18,24 @@ import pygrap  # noqa: E402
 
 from grap_mcp.evidence.bundle import Bundle  # noqa: E402
 from grap_mcp.evidence.com import trace_signal  # noqa: E402
+from grap_mcp.evidence.obligations import assess, load_plan  # noqa: E402
+from grap_mcp.evidence.review import render_review  # noqa: E402
 from grap_mcp.evidence.verification import Verification  # noqa: E402
 from grap_mcp.readers.arxml import ArxmlError  # noqa: E402
 
 
 def inspect(bundle, args):
-    if not (args.requirement or args.signal or args.matrix):
+    if not (args.requirement or args.signal or args.matrix or args.gaps):
         counts = Counter((a.project, a.revision) for a in bundle.artifacts)
         return dict(revisions=[dict(project=p, revision=r, files=n)
                                for (p, r), n in sorted(counts.items())])
     if not hasattr(pygrap, "PathStep"):
         raise ValueError("rebuild pygrap from this checkout to enable trace_paths")
-    project = args.project or ("a-comstack" if args.signal else "kyron")
+    if args.gaps:
+        plan = load_plan(args.profile or _DEFAULT_PLAN)
+        project = args.project or plan["project"]
+    else:
+        project = args.project or ("a-comstack" if args.signal else "kyron")
     files = bundle.select(project, args.revision)
     with TemporaryDirectory() as directory:
         graph = (pygrap.ShardedGraph(directory, args.shards) if args.shards > 1
@@ -37,6 +43,8 @@ def inspect(bundle, args):
         if args.signal:
             return trace_signal(graph, files, args.signal, args.variant)
         verification = Verification(graph, files)
+        if args.gaps:
+            return assess(verification, plan, requirement=args.requirement, run_id=args.run)
         if args.matrix:
             data = verification.matrix(run_id=args.run, executed_only=args.executed_only)
             for run in data["runs"]:
@@ -52,6 +60,35 @@ def inspect(bundle, args):
                                   parameter=args.parameter)
 
 
+_DEFAULT_PLAN = Path(__file__).resolve().parents[1] / "examples" / "kyron-obligations.json"
+
+
+def display_gaps(result):
+    rows = result["obligations"]
+    scope = result["run_id"] if result["run_id"] is not None else "all runs"
+    print(f"Run scope  {scope}    Open requirements  {result['open_requirements']} of {len(rows)}")
+    print("  ".join(f"{n} {state}" for state, n in sorted(result["summary"].items())))
+    for row in rows:
+        checks = row["checks"]
+        supported = sum(c["state"] == "sample_passed" for c in checks)
+        print(f"\n{row['id']}  {row['state']}  {supported}/{len(checks)} checks with passing samples")
+        for check in checks:
+            if len(rows) > 1 and check["state"] == "sample_passed":
+                continue
+            print(f"  {check['state']:21} {check['id']}   {check['claim']}")
+            if action := check.get("proposal") or check.get("review"):
+                print("    " + action)
+            if absent := check.get("missing_from_definition"):
+                print(f"    Missing from fixture {check['fixture']}  {absent}")
+            if len(rows) == 1 and "family" in check:
+                print(f"    {check['family']}  assertion lines {check['assertions']}")
+            for report in check.get("observations", []):
+                counts = ", ".join(f"{n} {s}" for s, n in sorted(report["counts"].items()))
+                print(f"    {report['id']}/{report['attempt']}  {report['origin']}  {counts}")
+                if report["missing_values"] and report["origin"] == "executed":
+                    print(f"    Without a pass in this report  {report['missing_values']}")
+
+
 def display(result):
     print(f"Verified {result['verified_files']} files   Reference only {result['references_only']}")
     if "revisions" in result:
@@ -59,6 +96,9 @@ def display(result):
             print(f"{item['project']:20} {item['revision']}  {item['files']:3} files")
         return
     print(f"{result['project']} @ {result['revision']}   {result.get('evidence', '')}".rstrip())
+    if "obligations" in result:
+        display_gaps(result)
+        return
     if "matrix" in result:
         for run in result["runs"]:
             print(f"{run['id']}/{run['attempt']}  {run['format']}  {run['origin']}"
@@ -124,6 +164,9 @@ def main(argv=None):
     modes.add_argument("--matrix", action="store_true", help="summarize links for every requirement")
     modes.add_argument("--requirement", help="exact requirement ID")
     modes.add_argument("--signal", help="COM signal short name or absolute ECUC path")
+    parser.add_argument("--gaps", action="store_true", help="check the obligation plan, optionally for one requirement")
+    parser.add_argument("--profile", type=Path, help="custom --gaps JSON plan (default Kyron sample)")
+    parser.add_argument("--fail-on-gap", action="store_true", help="exit 1 for any open requirement with --gaps")
     parser.add_argument("--project", help="defaults to kyron for requirements, a-comstack for signals")
     parser.add_argument("--revision", default="", help="unambiguous revision prefix")
     parser.add_argument("--variant", help="exact project-relative ARXML file")
@@ -131,16 +174,22 @@ def main(argv=None):
     parser.add_argument("--executed-only", action="store_true", help="only reports with execution evidence")
     parser.add_argument("--parameter", type=int, help="raw integer pytest parameter before transformation")
     parser.add_argument("--shards", type=int, default=1, help="1 for a local graph, 2-64 for a cluster")
-    parser.add_argument("--json", action="store_true", help="all matched cases and source locators")
+    outputs = parser.add_mutually_exclusive_group()
+    outputs.add_argument("--json", action="store_true", help="all matched cases and source locators")
+    outputs.add_argument("--html", type=Path, help="write the --gaps review to a new offline HTML file")
     args = parser.parse_args(argv)
+    if args.gaps and (args.signal or args.matrix or args.parameter is not None or args.executed_only):
+        parser.error("--gaps accepts --requirement and --run and retains all selected evidence")
+    if not args.gaps and (args.profile is not None or args.fail_on_gap or args.html):
+        parser.error("--profile, --html and --fail-on-gap require --gaps")
     if not args.signal and args.variant:
         parser.error("--variant requires --signal")
     if not args.requirement and args.parameter is not None:
         parser.error("--parameter requires --requirement")
-    if not (args.requirement or args.matrix) and (args.run is not None or args.executed_only):
-        parser.error("run filters require --requirement or --matrix")
-    if not (args.requirement or args.signal or args.matrix) and (args.project or args.revision):
-        parser.error("choose --matrix, --requirement or --signal to select a project revision")
+    if not (args.requirement or args.matrix or args.gaps) and (args.run is not None or args.executed_only):
+        parser.error("run filters require --requirement, --matrix or --gaps")
+    if not (args.requirement or args.signal or args.matrix or args.gaps) and (args.project or args.revision):
+        parser.error("choose --matrix, --requirement, --signal or --gaps to select a project revision")
     if not 1 <= args.shards <= 64:
         parser.error("--shards must be between 1 and 64")
     try:
@@ -150,10 +199,20 @@ def main(argv=None):
             ET.ParseError, ArxmlError, pygrap.GraphError) as exc:
         parser.error(str(exc))
     result.update(verified_files=len(bundle.artifacts), references_only=len(bundle.references_only))
-    if args.json:
+    if args.html:
+        page = "\n".join(render_review(result))
+        try:
+            with args.html.open("x", encoding="utf-8") as output:
+                output.write(page)
+        except OSError as exc:
+            parser.error(str(exc))
+        print(f"Wrote {args.html} with {result['open_requirements']} open requirements")
+    elif args.json:
         print(json.dumps(result, indent=2))
     else:
         display(result)
+    if args.fail_on_gap and result["open_requirements"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

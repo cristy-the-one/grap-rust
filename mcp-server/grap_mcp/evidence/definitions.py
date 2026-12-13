@@ -125,6 +125,16 @@ class Definition:
     source: dict
     expected_return_code: str | None
     parameters: dict
+    assertions: tuple[int, ...]
+
+
+def _assertions(fn):
+    """Direct assertion sites before any possible early return or generator exit."""
+    for stmt in fn.body:
+        if any(isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom)) for n in ast.walk(stmt)):
+            break
+        if isinstance(stmt, ast.Assert):
+            yield stmt.lineno
 
 
 def _lineage(cls, classes):
@@ -172,5 +182,6 @@ def definitions(files: list[Artifact]) -> dict[str, Definition]:
                             raise ValueError(f"ambiguous test definition {family}")
                         source = file.cite(line=kw.lineno, declared_by=owner.name, class_line=cls.lineno)
                         found[family] = Definition(family, keys, source,
-                                                   codes[0] if len(codes) == 1 else None, params)
+                                                   codes[0] if len(codes) == 1 else None, params,
+                                                   tuple(_assertions(fn)))
     return found

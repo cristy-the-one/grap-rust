@@ -36,6 +36,7 @@ class Verification:
         self.graph = graph
         self.revision = files[0].revision
         self.project = files[0].project
+        self.test_digests = {a.path: a.sha256 for a in files if a.kind == "test_definition"}
         self.requirements = requirements(files)
         self.starts = {key: graph.add_node(key, "Requirement") for key in self.requirements}
         self.annotations = {}
@@ -45,7 +46,7 @@ class Verification:
                 graph.add_edge(node, self.starts[key], 1.0, {"role": "req-Id"})
                 self.annotations[node] = source
 
-        tests = definitions(files)
+        tests = self.test_families = definitions(files)
         families = {}
         self.definitions = {}
         for family, definition in tests.items():

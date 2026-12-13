@@ -1,10 +1,11 @@
 # Which tests actually ran?
 
 `trace_paths` follows a fixed sequence of typed edges from a known node. The
-[evidence reader](../scripts/trace_evidence.py) uses it to answer two questions.
+[evidence reader](../scripts/trace_evidence.py) uses it to answer three questions.
 
 * Which test observations link to a requirement, and where did those results come from?
 * Which I-PDUs and groups reference a signal in each ECUC configuration?
+* [Which individual checks are still open?](#review-individual-obligations)
 
 ## Reproduce the Kyron example
 
@@ -92,6 +93,84 @@ variants use `ComIPdu_1` and `Rte_COMCbkRxTOut_snD`. The reader isolates files
 even when absolute ECUC paths coincide. Group membership alone says nothing
 about runtime enablement. This is schema 4.0.3. No equivalence to R24-11
 requirement numbers or runtime behavior is inferred.
+
+## Review individual obligations
+
+The [Kyron plan](../examples/kyron-obligations.json) proposes 86 checks across
+24 requirements. This is a draft engineering interpretation of the supplied
+sources. Keep it separate from blinded evaluation labels. A passing example
+does not establish general conformance.
+
+After building the expanded ZIP above, try the direct push run in PowerShell.
+
+```powershell
+python scripts/trace_evidence.py $full --revision c021cdcc --run 48519364606 --gaps --requirement $req
+python scripts/trace_evidence.py $full --revision c021cdcc --run 48519364606 --gaps --html target/review.html
+python scripts/trace_evidence.py $full --revision c021cdcc --run 48519364606 --gaps --json --fail-on-gap
+```
+
+Open the HTML file locally. Clear **Show only open items** to see passing
+samples as well. The page works offline. Source links open the corresponding
+revision on GitHub. Choose a new output name for each export.
+
+For this run, 55 checks have matching passing samples. The other 31 split into
+15 proposals, 14 manual reviews, one missing fixture input and one inconclusive
+result. Twenty requirements have at least one open check. The original ZIP
+alone lacks the test files for 41 checks. Those appear as `missing_source`.
+
+* **Queue size** — the valid fixture transforms 1 into 2. The invalid fixture
+  uses 1 directly. The plan also probes 3, the closest invalid input above the
+  minimum. The selected invalid fixture does not contain 3. This boundary input
+  is an engineering choice. Another proposed test compares two engines configured
+  with different sizes.
+* **Fixed worker pool** — observing the configured count in a snapshot leaves
+  stability over time open. The proposal asks for observations under changing load.
+* **Error handling** — the selected handler check passes for 10 and 30 tasks and
+  reports expected failures for 31 and 128 tasks. A mixed set stays inconclusive.
+
+### Reading the results
+
+1. A plan selects one project. Requirement IDs map to the SHA-256 of their UTF-8
+   body text as returned by the reader. A changed body produces `stale_requirement`.
+   A missing requirement and a requirement without a plan both keep the gate open.
+2. Each executable check names one complete test family, the SHA-256 of its
+   source file and specific one-based assertion lines. The test must explicitly
+   cite the requirement. Direct assertion sites must occur before possible early
+   returns or yields. Nested assertions, implicit assertions in helpers and
+   dynamic inputs require separate review. Static checks do not prove which
+   instructions ran.
+3. If a fixture and values are specified, match the decoded values after
+   transformation. Distinguish an absent fixture value from a defined case
+   without observations. Every required value must have a passing observation
+   in the same report. Repetitions and separate partial runs cannot fill a gap.
+   Without a value filter, a check samples the selected family. The tool does
+   not infer that every parameter or scenario ran.
+4. Only executed reports can support a check. Conflicts, linked failures,
+   skips, unexpected passes and expected failures prevent a clean result.
+   Cached evidence remains inspectable. Omit `--run` to consider all reports
+   at the revision. The check gate is conservative across repeats.
+5. `--fail-on-gap` returns 1 for any open item in the requested scope. Without
+   that switch a completed report returns 0. Invalid requests return 2.
+   `--gaps` cannot be combined with `--parameter` or `--executed-only`, which
+   could hide missing inputs or the reason a run cannot provide evidence.
+
+### Adapting the plan
+
+Use `--profile path/to/plan.json` with `--gaps`. Start from the example's
+`version`, `project`, `files` and `requirements` maps. The version is 1.
+Each file alias has a project-relative `path` and lowercase `sha256`. Each
+requirement has a `text_sha256` and a list of checks with unique local IDs.
+Every check carries an `id`, a `claim` and one of three kinds of evidence.
+
+| Kind | Required fields | Interpretation |
+|---|---|---|
+| Test | `test`, `assertions` | `alias::Class::method` and direct assertion line numbers. Optionally pair `fixture` with a list of integer `values`. |
+| Review | `review` | A person must inspect the named evidence. |
+| Proposal | `proposal` | A candidate test or observation to add. |
+
+Review the claim, assertion semantics, expected results and source changes
+before updating any hashes. The tool verifies source identity and matching
+observations. The plan author remains responsible for the meaning of each link.
 
 ## Trace semantics
 

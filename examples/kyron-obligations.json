@@ -1,0 +1,229 @@
+{
+  "version": 1,
+  "project": "kyron",
+  "files": {
+    "builder_params": {"path": "tests/test_cases/tests/runtime/execution_engine/test_builder_params.py", "sha256": "2ac8c65e754c905dd3ae877d128d9561ee5e484f192029ae0756aab5505b528b"},
+    "dedicated_worker": {"path": "tests/test_cases/tests/runtime/worker/test_dedicated_worker.py", "sha256": "91376c5ad4773ee3a9a17c720234d5285fa006d6cb57a05f3a93ac9906e77204"},
+    "safety_worker": {"path": "tests/test_cases/tests/runtime/worker/test_safety_worker.py", "sha256": "a4a74c7433c1d029cf059236e5145b5f92f21291a7468efd63d23c85740c002b"},
+    "server": {"path": "tests/test_cases/tests/runtime/net/tcp/test_server.py", "sha256": "10cbb0be523c27772e8b0d0cd6ee2047b59f585a343fd66efca67f73171a8a03"},
+    "single_rt_multiple_exec_engine": {"path": "tests/test_cases/tests/runtime/execution_engine/test_single_rt_multiple_exec_engine.py", "sha256": "aa18425a67a122a49be2de669126e4d36ab954cca51dd4805b5f3a8464ed2b40"},
+    "sleep": {"path": "tests/test_cases/tests/runtime/sleep/test_sleep.py", "sha256": "45e7aa4cd83de608a9362d3203e1124e641df818d74860b4c98c273c85a62755"},
+    "spawn_methods": {"path": "tests/test_cases/tests/runtime/worker/test_spawn_methods.py", "sha256": "4c453d918f4d90c7aa036879f835cb123f21a244143e28f88dcb1117bf620869"},
+    "spmc_broadcast": {"path": "tests/test_cases/tests/runtime/channel/test_spmc_broadcast.py", "sha256": "16429c956e1a8e89b1f0c3f1d806ebb29ebb362dca30828bc67db17259ac1655"},
+    "spsc": {"path": "tests/test_cases/tests/runtime/channel/test_spsc.py", "sha256": "24782b6b5d4f039af901a6b5adcabfed51db2b17f12909e5306523f9af3090b5"},
+    "tcp_listener": {"path": "tests/test_cases/tests/runtime/net/tcp/test_tcp_listener.py", "sha256": "c6295c4102e68c9f9dceb414801fefd4efce82bd096cb388192ea28b1cc118c0"},
+    "tcp_stream": {"path": "tests/test_cases/tests/runtime/net/tcp/test_tcp_stream.py", "sha256": "d0ba98395bd25e00c4c97a89471600e39f855e92a8c54cedf4687c2024e9da41"},
+    "udp_client": {"path": "tests/test_cases/tests/runtime/net/udp/test_udp_client.py", "sha256": "58c0e295877b1409d828f5423f65a3d2ed8ebd2fcf281cf45c07bf79751e0551"},
+    "udp_server": {"path": "tests/test_cases/tests/runtime/net/udp/test_udp_server.py", "sha256": "9455b7eb5e5defea9ed1fdf8bfb907a6e07a7c45264e0237afdd5908f1b5976c"},
+    "worker_basic": {"path": "tests/test_cases/tests/runtime/worker/test_worker_basic.py", "sha256": "a781a46c74ed8c5884e6840328b521e6eb03c8293dd363d9a663a38cac8aaba2"},
+    "worker_queue_overflow": {"path": "tests/test_cases/tests/runtime/worker/test_worker_queue_overflow.py", "sha256": "5ad693afc07a47dad770296abe09b88772d136e8d2d940387ca759c84def5e6d"}
+  },
+  "requirements": {
+    "comp_req__kyron_runtime__async_task_exec": {
+      "text_sha256": "312c3540d66c5f9c703c93e83878e2b1d97e8e2a2b849c38c5ca96202a6ecf8a",
+      "checks": [
+        {"id": "worker-threads", "claim": "Yielding tasks run off the main thread within the worker count.", "test": "worker_basic::TestRuntimeYieldingTasks::test_tasks_polled_until_complete", "assertions": [141, 150, 152]},
+        {"id": "polls", "claim": "Each yielding task is polled to completion.", "review": "Inspect the per-task step sequence and confirm every expected task enters the loop."}
+      ]
+    },
+    "comp_req__kyron_runtime__fixed_worker_pool": {
+      "text_sha256": "1bffd75ebaa7b5aecf65683c03d630d5caa6e5bd845d07f607b29c842f0b7f66",
+      "checks": [
+        {"id": "minimum", "claim": "Observe exactly one worker at the lower bound.", "test": "builder_params::TestWorkers_Valid::test_valid", "assertions": [126, 139], "fixture": "workers", "values": [1]},
+        {"id": "interior", "claim": "Observe the configured worker count inside the range.", "test": "builder_params::TestWorkers_Valid::test_valid", "assertions": [126, 139], "fixture": "workers", "values": [4, 12, 60]},
+        {"id": "maximum", "claim": "Observe exactly 128 workers at the upper bound.", "test": "builder_params::TestWorkers_Valid::test_valid", "assertions": [126, 139], "fixture": "workers", "values": [128]},
+        {"id": "below", "claim": "Reject a count immediately below the range.", "test": "builder_params::TestWorkers_Invalid::test_invalid", "assertions": [160, 162], "fixture": "workers", "values": [0]},
+        {"id": "above", "claim": "Reject a count immediately above the range.", "test": "builder_params::TestWorkers_Invalid::test_invalid", "assertions": [160, 162], "fixture": "workers", "values": [129]},
+        {"id": "stable", "claim": "The configured pool size stays constant during execution.", "proposal": "Record live worker counts across startup, a load transition and idle time in the same engine."}
+      ]
+    },
+    "comp_req__kyron_runtime__multi_engine": {
+      "text_sha256": "c55ac91a0c378a76ac88e5c368a79d5cd5cc6687824fa1548876382fc344f88c",
+      "checks": [
+        {"id": "separate", "claim": "Two engines have disjoint observed thread sets.", "test": "single_rt_multiple_exec_engine::TestSingleRuntimeMultipleExecEngine::test_tasks_assigned_to_exec_engine", "assertions": [96]},
+        {"id": "ownership", "claim": "Each task stays on its originating engine.", "review": "Compare per-task thread identities with an independent engine-to-worker mapping."}
+      ]
+    },
+    "comp_req__kyron_runtime__dedicated_worker": {
+      "text_sha256": "bb54170d08f3a080f3a25eef30c982839bd1f49a63007e22b863bbf64d4ef544",
+      "checks": [
+        {"id": "isolation", "claim": "Dedicated and regular workers have distinct threads and the expected IDs.", "test": "dedicated_worker::TestBlockDedicatedWorkOnRegular::test_valid", "assertions": [205, 215, 221]},
+        {"id": "regular-progress", "claim": "Regular work progresses with a dedicated worker blocked.", "test": "dedicated_worker::TestBlockDedicatedWorkOnRegular::test_valid", "assertions": [193, 194]},
+        {"id": "dedicated-progress", "claim": "Dedicated work progresses with all regular workers blocked.", "test": "dedicated_worker::TestBlockAllRegularWorkOnDedicated::test_valid", "assertions": [193, 194]},
+        {"id": "duplicate", "claim": "Reject a second registration of the same worker ID.", "test": "dedicated_worker::TestReregisterDedicatedWorker::test_invalid", "assertions": [144, 147]}
+      ]
+    },
+    "comp_req__kyron_runtime__dedicated_locality": {
+      "text_sha256": "36fbf8fabbbbf7e8105f8059237d62f756f3896de3bab76b12a1133eb42ad820",
+      "checks": [
+        {"id": "one-thread", "claim": "Multiple tasks on one dedicated worker use one thread.", "test": "dedicated_worker::TestMultipleTasks::test_valid", "assertions": [288]},
+        {"id": "after-yield", "claim": "A task resumes on the same dedicated worker after yielding.", "proposal": "Correlate the worker and thread IDs on both sides of each yield."}
+      ]
+    },
+    "comp_req__kyron_runtime__dedicated_unknown_id": {
+      "text_sha256": "c42727a09740614f1ca55afe3dc42648aa294f4b5002787f614bb123513d3ca5",
+      "checks": [
+        {"id": "unknown", "claim": "Spawning on an unregistered worker terminates with the expected diagnostic.", "test": "dedicated_worker::TestSpawnToUnregisteredWorker::test_invalid", "assertions": [109, 112]}
+      ]
+    },
+    "comp_req__kyron_runtime__worker_prio": {
+      "text_sha256": "2a55f152ce2ec54f4be3726b1066a51b18ca553375dace8e81b4f9e6702738c2",
+      "checks": [
+        {"id": "configured", "claim": "Start all configured workers for the three sampled priorities.", "test": "builder_params::TestThreadPriority::test_valid", "assertions": [248, 252], "fixture": "priority", "values": [0, 128, 255]},
+        {"id": "uniform", "claim": "All workers share priority and scheduler type.", "review": "Review the per-worker priority assertion and capture the scheduler type for every worker."},
+        {"id": "priority-only", "claim": "With only priority set, inherit both attributes from the starter.", "proposal": "Omit the scheduler, select a distinct priority, and compare both worker attributes with the starter."},
+        {"id": "scheduler-only", "claim": "With only scheduler set, inherit both attributes from the starter.", "proposal": "Omit priority, select a distinct scheduler, and compare both attributes with the starter."}
+      ]
+    },
+    "comp_req__kyron_runtime__worker_affinity": {
+      "text_sha256": "1a0996714832a4c5953221214b4b1d7707dd66fd61c4a497e359d05c1a94eca6",
+      "checks": [
+        {"id": "configured", "claim": "A valid CPU affinity configuration starts the expected worker count.", "test": "builder_params::TestThreadAffinity_Valid::test_valid", "assertions": [344, 348]},
+        {"id": "outside", "claim": "Reject the first CPU index beyond the supported range.", "test": "builder_params::TestThreadAffinity_OffByOne::test_invalid", "assertions": [380, 382]},
+        {"id": "actual-mask", "claim": "Each worker has the configured affinity mask.", "review": "Inspect the per-worker mask comparisons and the active CPU list."}
+      ]
+    },
+    "comp_req__kyron_runtime__no_task_prio": {
+      "text_sha256": "a2223cc3cb03c57ae6f861121ad289f10296cf08eecc771c6e128d6bb43bb0ba",
+      "checks": [
+        {"id": "interface", "claim": "Async spawn calls expose no task priority.", "review": "Inspect the public spawn signatures including alternative constructors."},
+        {"id": "order", "claim": "Scheduler selection is independent of task priority.", "review": "Review scheduler ordering inputs and tie-breaking rules."}
+      ]
+    },
+    "comp_req__kyron_runtime__fifo_task_queue": {
+      "text_sha256": "ae2f20279a56666cf73c3364a2ac0b09aca5507016fea9aa8c0c74db0618d6b5",
+      "checks": [
+        {"id": "local-order", "claim": "Workers dequeue local tasks in insertion order.", "proposal": "Record enqueue and dequeue order on one worker while excluding work stealing."},
+        {"id": "global-progress", "claim": "A busy local queue still permits global progress.", "proposal": "Keep local work pending, inject a global sentinel and measure service intervals. Agree on a bound before judging the result."}
+      ]
+    },
+    "comp_req__kyron_runtime__task_queue_size": {
+      "text_sha256": "7f8e6ab583a885e0da13d39eb383121b2e1086d90e087e6a7bf5d4c74075539d",
+      "checks": [
+        {"id": "minimum", "claim": "Accept the minimum legal size, two.", "test": "builder_params::TestTaskQueueSize_Valid::test_valid", "assertions": [62], "fixture": "queue_size", "values": [2]},
+        {"id": "powers", "claim": "Accept representative powers of two above the minimum.", "test": "builder_params::TestTaskQueueSize_Valid::test_valid", "assertions": [62], "fixture": "queue_size", "values": [4, 8, 1024]},
+        {"id": "zero", "claim": "Reject an empty queue with a size diagnostic.", "test": "builder_params::TestTaskQueueSize_Invalid::test_invalid", "assertions": [83, 85], "fixture": "queue_size", "values": [0]},
+        {"id": "one", "claim": "Reject one even though it is a power of two.", "test": "builder_params::TestTaskQueueSize_Invalid::test_invalid", "assertions": [83, 85], "fixture": "queue_size", "values": [1]},
+        {"id": "non-powers", "claim": "Reject representative non-powers of two above the minimum.", "test": "builder_params::TestTaskQueueSize_Invalid::test_invalid", "assertions": [83, 85], "fixture": "queue_size", "values": [10, 321]},
+        {"id": "adjacent", "claim": "Boundary probe. Reject three, the first non-power above the minimum.", "test": "builder_params::TestTaskQueueSize_Invalid::test_invalid", "assertions": [83, 85], "fixture": "queue_size", "values": [3]},
+        {"id": "per-engine", "claim": "The setting belongs to each individual engine.", "proposal": "Run two engines with different sizes and observe their local queue capacities independently."}
+      ]
+    },
+    "comp_req__kyron_runtime__task_queue_overflow": {
+      "text_sha256": "c955aefcd656725d1de5b030051ceb4a9064d3ea1927824180d108573f7a2192",
+      "checks": [
+        {"id": "spill", "claim": "A full local queue transfers work to the global queue.", "proposal": "Fill only the local queue and observe a transfer before the global queue fills."},
+        {"id": "both-full", "claim": "A spawn with both queues full terminates with the overflow diagnostic.", "test": "worker_queue_overflow::TestQueueOverflow::test_queue_overflow", "assertions": [56, 58]}
+      ]
+    },
+    "comp_req__kyron_runtime__yield_now": {
+      "text_sha256": "cd24af796be87b2e77cbe9bc264bd1e649e8d284ee92faf9548aedf874430c2b",
+      "checks": [
+        {"id": "resume", "claim": "Yielding lets another queued task run before continuation.", "proposal": "On a single worker, record task A yielding, task B running and task A resuming."}
+      ]
+    },
+    "comp_req__kyron_runtime__yield_guideline": {
+      "text_sha256": "531f2cc9f1c1239eea30f2070e61d3049a4805efc33a649b4409578ebdb78278",
+      "checks": [
+        {"id": "segments", "claim": "Manual explains how to split long operations at yield points.", "review": "Inspect the manual for an example of cooperative segmentation."},
+        {"id": "selection", "claim": "Manual explains when to choose a dedicated worker.", "review": "Locate and review the decision guidance in the manual."}
+      ]
+    },
+    "comp_req__kyron_runtime__sleep": {
+      "text_sha256": "6805fa3cd0ecc14338c51bfd358c12f2da0a4823fefa7577a7ff0bfbbedfacbd",
+      "checks": [
+        {"id": "progress", "claim": "Regular tasks and sleeping tasks complete in the mixed scenario.", "test": "sleep::TestMultipleSleepsWithRegularTasks::test_task_completeness", "assertions": [142, 145, 150]},
+        {"id": "duration", "claim": "No sleep completes early.", "review": "Review elapsed-time comparisons for every requested duration and verify the clock source."},
+        {"id": "concurrency", "claim": "A sleep leaves the worker available.", "proposal": "On a single worker, assert that a second task runs between sleep start and wakeup."}
+      ]
+    },
+    "comp_req__kyron_runtime__spsc_channel": {
+      "text_sha256": "01076b136234c73ac6eced94aaf7ad043dcbb43183a7647fcde5d0bd25254f67",
+      "checks": [
+        {"id": "receive-count", "claim": "Receive the expected number of values.", "test": "spsc::TestSPSCChannelSendReceive::test_if_receives_succeeded", "assertions": [55]},
+        {"id": "fifo", "claim": "Receive the same sequence in order.", "proposal": "Compare the complete sequence including duplicates. Counts and membership alone allow a permutation."},
+        {"id": "overflow", "claim": "Observe overflow for sends to a full channel.", "test": "spsc::TestSPSCChannelOverflow::test_if_overflow_was_detected", "assertions": [114]},
+        {"id": "nonblocking", "claim": "A full-channel send returns without waiting.", "proposal": "Hold the receiver stopped and observe prompt completion of a failed send."},
+        {"id": "receiver-gone", "claim": "Count failed sends after the receiver is dropped.", "test": "spsc::TestSPSCChannelReceiverDropped::test_send_errors", "assertions": [137]},
+        {"id": "sender-gone", "claim": "Count closure errors after dropping the sender mid-stream.", "test": "spsc::TestSPSCChannelSenderDroppedInTheMiddle::test_receive_errors", "assertions": [223]},
+        {"id": "drain", "claim": "Drain buffered data before reporting closure.", "proposal": "Compare the last valid receive and the first closed result in one ordered trace."}
+      ]
+    },
+    "comp_req__kyron_runtime__broadcast_channel": {
+      "text_sha256": "efa0fa46d4131fdb4aa9abbb2973945d0259fc65b41bd4ba467fed34d8e36893",
+      "checks": [
+        {"id": "zero", "claim": "Reject a zero receiver limit.", "test": "spmc_broadcast::TestSPMCBroadcastChannelZeroMaxReceivers::test_zero_max_receiver_count", "assertions": [136, 137]},
+        {"id": "limit", "claim": "Subscriber count stops at the configured maximum.", "test": "spmc_broadcast::TestSPMCBroadcastChannelNumOfSubscribers::test_additional_receivers_with_overflow", "assertions": [224]},
+        {"id": "overflow", "claim": "Report overflow while one receiver lags.", "test": "spmc_broadcast::TestSPMCBroadcastChannelOneLaggingReceiver::test_overflow_send_tasks", "assertions": [302]},
+        {"id": "delivery", "claim": "Every active receiver gets the expected sequence.", "review": "Review per-receiver sequence equality and include the lagging-receiver case."},
+        {"id": "isolation", "claim": "A slow receiver cannot stall the sender or the remaining receivers.", "proposal": "Observe both healthy receiver progress and sender completion during overflow."}
+      ]
+    },
+    "comp_req__kyron_runtime__dedicated_affinity": {
+      "text_sha256": "7e2609c63c532ed05c90bc8954ef569d2491464c7344813b1efba711ac345f50",
+      "checks": [
+        {"id": "outside", "claim": "Reject the first unsupported CPU for a dedicated worker.", "test": "dedicated_worker::TestDedicatedWorkerAffinity_OffByOne::test_invalid", "assertions": [529, 531]},
+        {"id": "mask", "claim": "Apply the configured affinity on each dedicated worker.", "review": "Review the effective per-worker CPU masks."}
+      ]
+    },
+    "comp_req__kyron_runtime__thread_params": {
+      "text_sha256": "77d4246cfc41843ffe2953c1b558536477dbc41841b9554d7bf0563307cb41d8",
+      "checks": [
+        {"id": "async-stack", "claim": "Accept both sampled async stack sizes.", "test": "builder_params::TestThreadStackSize_Valid::test_valid", "assertions": [473], "fixture": "thread_stack_size", "values": [131072, 1048576]},
+        {"id": "async-small", "claim": "Reject both sampled undersized async stacks.", "test": "builder_params::TestThreadStackSize_TooSmall::test_invalid", "assertions": [500, 502], "fixture": "thread_stack_size", "values": [0, 8192]},
+        {"id": "dedicated-stack", "claim": "Accept the sampled dedicated worker stack configurations.", "test": "dedicated_worker::TestDedicatedWorkerStackSize_Valid::test_valid", "assertions": [622]},
+        {"id": "dedicated-small", "claim": "Reject a dedicated stack below the supported minimum.", "test": "dedicated_worker::TestDedicatedWorkerStackSize_TooSmall::test_invalid", "assertions": [649, 651]},
+        {"id": "policy", "claim": "The dedicated worker priority and scheduler settings take effect.", "review": "Inspect each dedicated thread's effective priority and scheduling policy."}
+      ]
+    },
+    "comp_req__kyron_runtime__reusable_spawn": {
+      "text_sha256": "edbf437944d41cfa56eac208316efe5b1779795da244c1336584d25b467bead2",
+      "checks": [
+        {"id": "async", "claim": "Spawn with available reusable futures without overflow.", "test": "spawn_methods::TestSpawnFromReusable::test_no_pool_overflow", "assertions": [107]},
+        {"id": "dedicated", "claim": "Spawn reusable futures on a dedicated worker without overflow.", "test": "spawn_methods::TestSpawnFromReusableOnDedicated::test_no_pool_overflow", "assertions": [380]},
+        {"id": "exhausted", "claim": "Report exhaustion of the async pool.", "test": "spawn_methods::TestSpawnFromReusableWithOverflow::test_pool_overflow", "assertions": [166, 167]},
+        {"id": "exhausted-dedicated", "claim": "Report exhaustion on the dedicated path.", "test": "spawn_methods::TestSpawnFromReusableOnDedicatedWithOverflow::test_pool_overflow", "assertions": [445, 446]},
+        {"id": "reuse", "claim": "Allow reuse after completion without exhausting the pool.", "test": "spawn_methods::TestSpawnFromReusableWithReuse::test_no_pool_overflow", "assertions": [226]},
+        {"id": "reuse-dedicated", "claim": "Allow reuse after dedicated work completes.", "test": "spawn_methods::TestSpawnFromReusableOnDedicatedWithReuse::test_no_pool_overflow", "assertions": [509]}
+      ]
+    },
+    "comp_req__kyron_runtime__tcp": {
+      "text_sha256": "8e280d5ef6fd558a7361a08e81e9d45fe719ab8feb9f12d50b18cdb0f73b29b4",
+      "checks": [
+        {"id": "echo", "claim": "Round-trip the payload in the server scenario.", "test": "server::TestTcpServer::test_tcp_echo", "assertions": [48]},
+        {"id": "listener-ttl", "claim": "Read back the configured listener TTL.", "test": "tcp_listener::TestTTL_Valid::test_ttl_ok", "assertions": [191, 192]},
+        {"id": "listener-invalid", "claim": "Reject an invalid listener TTL.", "test": "tcp_listener::TestTTL_Invalid::test_ttl_invalid", "assertions": [217, 220]},
+        {"id": "stream-ttl", "claim": "Read back the stream TTL.", "test": "tcp_stream::TestTTL_Valid::test_ttl_ok", "assertions": [264, 265]},
+        {"id": "stream-invalid", "claim": "Reject an invalid stream TTL.", "test": "tcp_stream::TestTTL_Invalid::test_ttl_invalid", "assertions": [293, 296]},
+        {"id": "address-families", "claim": "Exercise bind, accept, connect, read and write for both IP versions.", "review": "Check each operation against each address family in the socket traces."}
+      ]
+    },
+    "comp_req__kyron_runtime__udp": {
+      "text_sha256": "c7711d3c6bca61dd7941774e712334df6cc0e8acb08c4ef025d4f8c774b38af8",
+      "checks": [
+        {"id": "client", "claim": "The UDP client receives the expected payload.", "test": "udp_client::TestUdpClient::test_send_receive", "assertions": [141, 142]},
+        {"id": "server", "claim": "The server receives the payload and expected peer address.", "test": "udp_server::TestUdpServer::test_single_client_send_receive", "assertions": [66, 67]},
+        {"id": "no-destination", "claim": "Report an error on an unconnected send with no destination.", "test": "udp_client::TestUnconnectedSend::test_error", "assertions": [162, 163]},
+        {"id": "ttl", "claim": "Read back the configured UDP TTL.", "test": "udp_server::TestSetTTL::test_ttl", "assertions": [168, 169]},
+        {"id": "invalid", "claim": "Reject an invalid UDP TTL.", "test": "udp_server::TestSetInvalidTTL::test_ttl", "assertions": [208, 211]},
+        {"id": "address-families", "claim": "Connected and unconnected calls work for both IP versions.", "review": "Map bind, connect, send, receive and explicit-address calls to IPv4 and IPv6 scenarios."}
+      ]
+    },
+    "comp_req__kyron_runtime__safety_api": {
+      "text_sha256": "d5b134e70684e71c596a5816f6145edcf137e2585f08b45dd422d64d12bc06bc",
+      "checks": [
+        {"id": "regular", "claim": "Observe expected task flow without a safety worker.", "test": "safety_worker::TestSafeApiWithoutSafetyWorker::test_tasks_executed_correctly", "assertions": [276]},
+        {"id": "absent", "claim": "Fail when safety is requested without a safety worker.", "test": "safety_worker::TestEnsureSafetyNegative::test_safety_enabled", "assertions": [92, 95]},
+        {"id": "outside", "claim": "Fail when safety is requested outside the runtime.", "test": "safety_worker::TestEnsureSafetyOutsideAsyncContext::test_safety_enabled", "assertions": [129, 132]}
+      ]
+    },
+    "comp_req__kyron_runtime__safety_err_handling": {
+      "text_sha256": "5f3a06f461b35df14f0829471a738778bc92c28f360f7f6c193ce6451d5c470e",
+      "checks": [
+        {"id": "handler", "claim": "Observe the error handler on the safety thread in the queued scenario.", "test": "safety_worker::TestQueuedSafetyWorkerTasks::test_safety_worker_execution", "assertions": [334, 335, 336]},
+        {"id": "load", "claim": "Account for error handlers under load.", "test": "safety_worker::TestSafeWorkerHeavyLoad::test_safety_worker_execution", "assertions": [406, 412, 421]},
+        {"id": "waiting", "claim": "A parent waiting at failure resumes on the safety worker.", "proposal": "Synchronize the failure after the parent begins waiting, and verify the continuation thread."}
+      ]
+    }
+  }
+}
