@@ -1,0 +1,133 @@
+"""Offline review of inferred state, rejected hypotheses and separately measured Rust results."""
+
+from html import escape
+
+from .diagnosis_review import _events, _link
+
+
+def _read(plan, out):
+    if out["kind"] == "constant":
+        return str(out["value"])
+    low, high = out["low"], out["high"]
+    if out["kind"] in ("flag", "present"):
+        when = "set" if out["kind"] == "flag" else "present"
+        return f"{high} if {when}, otherwise {low}"
+    clock = "time" if plan["family"] == "stateless" else "age"
+    text = f'{low} before {out["cutoff"]} µs, then {high} ({clock})'
+    if out["minimum"] != out["cutoff"]:
+        text += f' · Any cutoff from {out["minimum"]} to {out["cutoff"]} µs fits'
+    if "absent" in out:
+        text += f' · {out["absent"]} if empty'
+        if not out["absent_observed"]:
+            text += " (assumed)"
+    return text
+
+
+def _search(data):
+    fields = ", ".join(f'{escape(name)} ({escape(spec["type"])})' for name, spec in data["fields"].items())
+    yield (f'<p>Original fields · <code>{fields}</code></p>'
+           f'<p>Tested update rules against {data["prefixes"]} distinct prefixes from {data["histories"]} '
+           'expanded histories. Each event reads the previous state before updating it.</p>')
+    yield ('<div class="timeline"><table><thead><tr><th>Stored state</th>'
+           '<th>Update policies tried</th><th>Fit the model</th></tr></thead><tbody>')
+    for item in data["families"]:
+        css = ' class="fits"' if item["fits"] else ""
+        yield (f'<tr><td><code>{escape(item["family"])}</code></td><td>{item["tried"]}</td>'
+               f'<td{css}>{item["fits"]}</td></tr>')
+    yield '</tbody></table></div>'
+    rejected = [item for item in data["families"] if "rejection" in item]
+    if rejected:
+        yield ('<details><summary>Why simpler designs failed</summary><div class="history">'
+               '<p>One rejected update policy per family. Its state cannot distinguish these required outputs.</p>')
+        for item in rejected:
+            example = item["rejection"]
+            policy = ", ".join(f"{escape(e)} {op}" for e, op in example["actions"].items())
+            yield f'<p><b>{escape(item["family"])}</b> · {policy}</p>'
+            for steps in example["histories"]:
+                yield f'<p><code>{_events(steps)}</code> requires <strong>{steps[-1]["expect"]}</strong></p>'
+        yield '</div></details>'
+
+
+def _candidates(data):
+    plans = data["candidates"]
+    if not plans:
+        return
+    yield (f'<h3>Selected for compilation · {len(plans)} of {data["fits"]}</h3>'
+           '<p>Stamp stores the current time. Refresh updates a timestamp only when one is present. '
+           'Clear restores the initial value.</p>')
+    yield '<div class="timeline"><table><thead><tr><th>Event</th>'
+    for plan in plans:
+        yield f'<th>#{plan["rank"]} · {escape(plan["family"])}</th>'
+    yield '</tr></thead><tbody>'
+    for event in plans[0]["actions"]:
+        yield f'<tr><td><code>{escape(event)}</code></td>'
+        values = [(plan["actions"][event], _read(plan, plan["outputs"][event])) for plan in plans]
+        css = ' class="mismatch"' if len(set(values)) > 1 else ''
+        for action, out in values:
+            yield f'<td{css}><b>{action.capitalize()}</b> · {out}</td>'
+        yield '</tr>'
+    yield '</tbody></table></div>'
+    if "cases" in data:
+        yield (f'<p>Verification covers {data["cases"]} cases across all supplied laws and '
+               f'{len(data["checks"])} tests run twice per build. Patches are separate alternatives.</p>')
+    for plan in plans:
+        if plan["state"] == "verified":
+            yield (f'<article class="ok"><b>#{plan["rank"]} · Passed twice</b>'
+                   f'<p>{_link(plan["source"], "Generated Rust")} · {_link(plan["patch"], "Verified patch")} · '
+                   f'{_link(plan["suite"]["report"], "Build report")}</p></article>')
+        elif "reason" in plan:
+            yield f'<article><b>#{plan["rank"]} · {plan["state"]}</b><p>{escape(plan["reason"])}</p></article>'
+    if "sources" in data:
+        yield '<details><summary>Acceptance tests and evidence</summary><div class="history">'
+        yield '<p>' + ' · '.join(_link(path, path.rsplit("/", 1)[-1]) for path in data["sources"]) + '</p>'
+        for plan in plans:
+            for test in plan.get("tests", []):
+                links = " · ".join(_link(log, f"Run {i}") for i, log in enumerate(test["logs"], 1))
+                yield f'<p>#{plan["rank"]} · {escape(test["name"])} · {test["state"]} · {links}</p>'
+        yield '</div></details>'
+
+
+def _question(trial):
+    if trial["state"] != "distinguished":
+        reason = trial.get("reason", "No difference found within the short input search.")
+        yield f'<p>Exploratory comparison · {escape(reason)}</p>'
+        return
+    p, q = trial["probes"][0], trial["question"]
+    yield ('<article><b>Open requirement outside the model</b>'
+           f'<p>From startup, is <code>{_events([*p["history"], p])}</code> (µs) allowed? '
+           'If so, what should it return?</p>')
+    for item in q["alternatives"]:
+        label = f'{escape(item["label"])} ({item["value"]})' if item["label"] else item["value"]
+        ranks = ", ".join(f"#{r}" for r in item["ranks"])
+        yield (f'<p><strong>{ranks} returned {label}</strong> · '
+               f'{_link(item["law"], "Try this answer")} · {q["cases"]} cases</p>')
+    if not q["includes_suite"]:
+        yield '<p>The laws file reached its size limit. Each answer includes only the new case.</p>'
+    yield '<p class="sub">Both runs agreed. Each file assumes the observed prefix outputs. No answer is approved.</p>'
+    yield f'<p>{_link(trial["source"], "Observation test")}'
+    for row in p["responses"]:
+        for i, path in enumerate(row["logs"], 1):
+            yield " · " + _link(path, f'#{row["rank"]} run {i}')
+    yield '</p></article>'
+
+
+def synthesis_review(reports):
+    yield ('<h2 id="synthesis">State synthesis</h2>'
+           '<p>These experiments leave the original verdict unchanged. Results cover the supplied finite model '
+           'and the searched controller families.</p>')
+    if not reports:
+        yield '<p>No state machine laws were supplied.</p>'
+    for data in reports:
+        yield (f'<details open><summary><span>{escape(data["state"].capitalize())}</span>'
+               f'{escape(data["function"])}</summary><section>')
+        if "reason" in data:
+            yield f'<p>{escape(data["reason"])}</p>'
+        if conflict := data.get("conflict"):
+            yield (f'<p>Conflicting requirements for <code>{_events(conflict["inputs"])}</code> '
+                   f'give outputs {escape(str(conflict["expected"]))}.</p>')
+        if data.get("families"):
+            yield from _search(data)
+            yield from _candidates(data)
+        if trial := data.get("comparison"):
+            yield from _question(trial)
+        yield '</section></details>'

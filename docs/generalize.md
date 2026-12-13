@@ -96,6 +96,10 @@ plus 104 new cases. The suite also detects all six mutations in this
 implementation. The result covers the sampled inputs. A finite experiment
 cannot prove the behavior for all possible histories or delays.
 
+To derive alternative controllers from the same hypotheses, try
+[state synthesis](synthesis.md). The search infers update rules and
+the timeout without reading this reference implementation.
+
 ## How Grap builds the checks
 
 1. Start with questions that separated at least two verified candidates.

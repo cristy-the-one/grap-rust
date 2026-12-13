@@ -72,6 +72,10 @@ def main(argv=None):
                         help="include --distinguish and test possible answers across histories and time boundaries")
     parser.add_argument("--generalize-limit", type=int, default=128,
                         help="maximum additional history and delay combinations per failing law (1-512)")
+    parser.add_argument("--synthesize", action="store_true",
+                        help="infer smaller controllers from the supplied laws and verify them with --run")
+    parser.add_argument("--synthesis-limit", type=int, default=2,
+                        help="maximum synthesized implementations per method to build (1-8)")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per test execution")
     parser.add_argument("--json", action="store_true", help="print the complete challenge report")
     args = parser.parse_args(argv)
@@ -85,7 +89,8 @@ def main(argv=None):
                            mutate=args.mutate, template=template, limit=args.limit, timeout=args.timeout,
                            shrink_limit=args.shrink_limit, diagnose=args.diagnose, diagnosis_limit=args.diagnosis_limit,
                            distinguish=args.distinguish, probe_limit=args.probe_limit,
-                           generalize=args.generalize, generalize_limit=args.generalize_limit)
+                           generalize=args.generalize, generalize_limit=args.generalize_limit,
+                           synthesize=args.synthesize, synthesis_limit=args.synthesis_limit)
         save(args.out / "challenge.json", result)
         with (args.out / "review.html").open("x", encoding="utf-8", newline="") as file:
             file.write(render_challenge(result))
@@ -116,6 +121,22 @@ def main(argv=None):
                     _print_comparison(comparison, args.out / "evidence")
         if "regression" in result:
             print(f'Replay laws  {args.out / result["regression"]["rules"]}')
+        for data in result.get("synthesis", []):
+            print(f'  Synthesis  {data["function"]}  {data["state"]}  {data.get("reason", "")}'.rstrip())
+            for family in data.get("families", []):
+                print(f'    {family["family"]}  {family["fits"]}/{family["tried"]} policies fit')
+            for plan in data["candidates"]:
+                print(f'    #{plan["rank"]}  {plan["family"]}  {plan["state"]}  {plan.get("reason", "")}'.rstrip())
+                if "patch" in plan:
+                    print(f'      {args.out / "evidence" / plan["patch"]}')
+            trial = data.get("comparison", {})
+            if trial.get("state") == "distinguished":
+                probe = trial["probes"][0]
+                word = " -> ".join(f'{r["event"]}@{r["us"]}' for r in [*probe["history"], probe])
+                values = ", ".join(f'#{r["rank"]} returned {r["actual"]}' for r in probe["responses"])
+                print(f'    Outside model  {word}  {values}')
+                for option in trial["question"]["alternatives"]:
+                    print(f'      If {option["value"]}  {args.out / "evidence" / option["law"]}')
         if rows := result["measurements"]:
             for name in ("first", "additional", "shared", "existing", "missed"):
                 print(f'  {name}  {sum(r["state"] == name for r in rows)}')

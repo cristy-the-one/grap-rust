@@ -173,6 +173,33 @@ class CargoProject:
             raise ValueError("experiment escaped the selected function body")
         return candidate
 
+    def with_state_fields(self, key, family):
+        """Replace only the private fields of a syntax-checked experimental controller."""
+        declarations = {"stateless": "", "bool": "active: bool,",
+                        "u64": "last_event_us: u64,", "Option<u64>": "last_event_us: Option<u64>,"}
+        path, owner, method = key.split("::")
+        raw = self.files[path]
+        info = pygrap.state_sites(raw.decode(), owner, method, self.functions[key]["line"])
+        if "rewrite" not in info:
+            raise ValueError("rebuild pygrap from this checkout for state synthesis")
+        scope = info["rewrite"]
+        if not scope or family not in declarations:
+            raise ValueError("unsupported private state replacement")
+        start, end = scope["start"], scope["end"]
+        if not (0 < start <= end < len(raw) and raw[start-1:start] == b"{" and raw[end:end+1] == b"}"):
+            raise ValueError("invalid private field offsets")
+        field = declarations[family]
+        block = (f"\n    {field}\n" if field else "").encode()
+        if b"\r\n" in raw:
+            block = block.replace(b"\n", b"\r\n")
+        candidate = copy(self)
+        candidate.files = {**self.files, path: raw[:start] + block + raw[end:]}
+        candidate._index()
+        if candidate.tests.keys() != self.tests.keys() or candidate.functions.keys() != self.functions.keys() or any(
+                candidate.functions[k]["digest"] != f["digest"] for k, f in self.functions.items()):
+            raise ValueError("state replacement changed a test or method")
+        return candidate
+
     def _index(self):
         self.hashes = {k: digest(v) for k, v in sorted(self.files.items())}
         self.revision = snapshot_digest(self.hashes)

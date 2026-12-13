@@ -139,6 +139,152 @@ fn dispatch(method: &syn::ImplItemFn) -> PyResult<(&syn::ExprMatch, &syn::Ident)
     Ok((selected, clock))
 }
 
+// A field trace can be useful on arbitrary code. Replacing the state requires a
+// much narrower shape. Refuse to discard calls, callbacks or extra statements.
+fn local_expr(expr: &Expr, clock: &syn::Ident) -> bool {
+    let local = |e: &Expr| local_expr(e, clock);
+    match expr {
+        Expr::Lit(e) => matches!(e.lit, syn::Lit::Bool(_) | syn::Lit::Int(_)),
+        Expr::Path(e) => e.path.is_ident(clock) || e.path.is_ident("None"),
+        Expr::Field(e) => reference(e).is_some(),
+        Expr::Tuple(e) => e.elems.is_empty(),
+        Expr::Paren(e) => local(&e.expr),
+        Expr::Unary(e) => local(&e.expr),
+        Expr::Binary(e) => local(&e.left) && local(&e.right),
+        Expr::Assign(e) => {
+            matches!(&*e.left, Expr::Field(f) if reference(f).is_some()) && local(&e.right)
+        }
+        Expr::Return(e) => e.expr.as_deref().is_some_and(local),
+        Expr::Block(e) => e
+            .block
+            .stmts
+            .iter()
+            .all(|s| matches!(s, Stmt::Expr(e, _) if local(e))),
+        Expr::If(e) => {
+            local(&e.cond)
+                && e.then_branch
+                    .stmts
+                    .iter()
+                    .all(|s| matches!(s, Stmt::Expr(e, _) if local(e)))
+                && e.else_branch.as_ref().map_or(true, |(_, e)| local(e))
+        }
+        Expr::Call(e) => {
+            let Expr::Path(p) = &*e.func else {
+                return false;
+            };
+            (p.path.is_ident("Some")
+                || (p.path.segments.len() == 2
+                    && p.path.segments[0].ident == "i32"
+                    && p.path.segments[1].ident == "from"))
+                && e.args.iter().all(local)
+        }
+        Expr::MethodCall(e) => {
+            matches!(
+                e.method.to_string().as_str(),
+                "unwrap_or" | "unwrap_or_default" | "is_some" | "is_none" | "saturating_sub"
+            ) && local(&e.receiver)
+                && e.args.iter().all(local)
+        }
+        _ => false,
+    }
+}
+
+/// Expose syntax-owned byte ranges, including the result for unknown events.
+fn rewrite_sites<'py>(
+    py: Python<'py>,
+    file: &syn::File,
+    device: &syn::ItemStruct,
+    method: &syn::ImplItemFn,
+    matcher: &syn::ExprMatch,
+    clock: &syn::Ident,
+) -> Option<Bound<'py, PyDict>> {
+    let syn::Fields::Named(fields) = &device.fields else {
+        return None;
+    };
+    let mut defaults = false;
+    for attr in &device.attrs {
+        if attr.path().is_ident("doc") {
+            continue;
+        }
+        if !attr.path().is_ident("derive") {
+            return None;
+        }
+        let names = attr
+            .parse_args_with(
+                syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated,
+            )
+            .ok()?;
+        for name in names {
+            match name.to_string().as_str() {
+                "Default" => defaults = true,
+                "Debug" | "Clone" | "Copy" => (),
+                _ => return None,
+            }
+        }
+    }
+    if !defaults
+        || fields.named.is_empty()
+        || fields.named.iter().any(|f| {
+            !matches!(f.vis, syn::Visibility::Inherited)
+                || !f.attrs.is_empty()
+                || field_type(&f.ty).is_none()
+        })
+    {
+        return None;
+    }
+    for item in &file.items {
+        if let Item::Impl(i) = item {
+            if matches!(&*i.self_ty, Type::Path(p) if p.path.is_ident(&device.ident))
+                && (i.trait_.is_some()
+                    || !i.attrs.is_empty()
+                    || i.items.len() != 1
+                    || !matches!(&i.items[0], ImplItem::Fn(f) if std::ptr::eq(f, method)))
+            {
+                return None;
+            }
+        }
+    }
+    if method.attrs.iter().any(|a| !a.path().is_ident("doc")) || !matcher.attrs.is_empty() {
+        return None;
+    }
+    let tail = match method.block.stmts.as_slice() {
+        [Stmt::Expr(Expr::Match(_), None)] => None,
+        [Stmt::Expr(Expr::Match(_), _), Stmt::Expr(last @ Expr::Lit(_), None)] => Some(last),
+        _ => return None,
+    };
+    let (fallback, events) = matcher.arms.split_last()?;
+    if !matches!(fallback.pat, Pat::Wild(_))
+        || events
+            .iter()
+            .any(|arm| matches!(arm.pat, Pat::Wild(_)) || !local_expr(&arm.body, clock))
+    {
+        return None;
+    }
+    // An empty wildcard falls through to the method's trailing result. A new
+    // match returning i32 directly must produce that same result on this arm.
+    let default = match &*fallback.body {
+        Expr::Tuple(t) if t.elems.is_empty() => tail?,
+        Expr::Block(b) if b.block.stmts.is_empty() => tail?,
+        e @ Expr::Lit(_) if tail.is_none() => e,
+        e @ Expr::Return(r) if matches!(r.expr.as_deref(), Some(Expr::Lit(_))) => e,
+        e @ Expr::Macro(m)
+            if m.mac.path.is_ident("panic") || m.mac.path.is_ident("unreachable") =>
+        {
+            e
+        }
+        _ => return None,
+    };
+    let span = fields.brace_token.span;
+    let out = PyDict::new(py);
+    out.set_item("start", span.open().byte_range().end).ok()?;
+    out.set_item("end", span.close().byte_range().start).ok()?;
+    out.set_item("event", parameter(&method.sig.inputs[1])?.to_string())
+        .ok()?;
+    let range = default.span().byte_range();
+    out.set_item("fallback", (range.start, range.end)).ok()?;
+    Some(out)
+}
+
 /// Return byte ranges for whole match-arm expressions, never text matches
 /// inside comments, string literals or similarly named methods.
 #[pyfunction]
@@ -178,7 +324,8 @@ pub fn state_sites<'py>(
             _ => {}
         }
     }
-    for field in &device.ok_or_else(unsupported)?.fields {
+    let device = device.ok_or_else(unsupported)?;
+    for field in &device.fields {
         if field.attrs.iter().any(|a| !a.path().is_ident("doc")) {
             continue;
         }
@@ -186,7 +333,8 @@ pub fn state_sites<'py>(
             fields.set_item(name.to_string(), (ty, name.span().start().line))?;
         }
     }
-    let (matcher, clock) = dispatch(implementation.ok_or_else(unsupported)?)?;
+    let implementation = implementation.ok_or_else(unsupported)?;
+    let (matcher, clock) = dispatch(implementation)?;
     let arms = PyList::empty(py);
     for arm in &matcher.arms {
         if arm.guard.is_some() || !arm.attrs.is_empty() {
@@ -221,5 +369,9 @@ pub fn state_sites<'py>(
     result.set_item("fields", fields)?;
     result.set_item("clock", clock.to_string())?;
     result.set_item("arms", arms)?;
+    result.set_item(
+        "rewrite",
+        rewrite_sites(py, &file, device, implementation, matcher, clock),
+    )?;
     Ok(result)
 }

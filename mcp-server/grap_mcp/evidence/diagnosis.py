@@ -93,8 +93,8 @@ def _difference(before, after, plan):
 
 
 @dataclass(frozen=True)
-class _Suite:
-    """Hold the acceptance checks and build constraints fixed across all interventions."""
+class CheckedSuite:
+    """Keep the same tests, lock and paired evidence for independent source experiments."""
 
     evidence: Path
     timeout: float
@@ -127,6 +127,8 @@ class _Suite:
                     raise ValueError("missing or changed diagnostic log")
         return pairs
 
+
+class _Suite(CheckedSuite):
     def observe(self, project, layout, histories, folder, record, failure=None):
         observed = instrument(project, layout)
         pairs = self.run(observed, histories, folder, record, observe=True)

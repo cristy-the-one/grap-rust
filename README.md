@@ -68,6 +68,11 @@ to find the single sample time that separates two passing fixes in this experime
 Then [test the proposed answer across histories and delays](docs/generalize.md).
 The timer shows why a reset that passes one extra case can still warn while off.
 
+**Infer a smaller controller** with [state synthesis](docs/synthesis.md).
+Grap learns a timestamp rule from timed histories, compiles competing Rust
+implementations and checks each twice. Two designs pass all 185 cases.
+A pulse before the first arm reveals the next unanswered question.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

@@ -164,6 +164,11 @@ def _question(suite, project, law, steps, probe, folder):
     prefix = " -> ".join(f'{r["event"]}@{r["us"]}' for r in steps[:probe["prefix"]])
     prompt = (f'After {prefix} (us), may {probe["event"]} occur {probe["after_us"]} us later '
               f'in state {probe["state"]}? If permitted, what must it return?')
+    return alternatives(suite, project, law, steps, probe, folder, prompt)
+
+
+def alternatives(suite, project, law, steps, probe, folder, prompt):
+    """Keep each measured answer in a separate, optional input file."""
     groups = _groups((row["rank"], row["actual"]) for row in probe["responses"])
     definitions = [v["definition"] for v in suite.laws.values()]
     cases = sum(len(v["cases"]) for v in suite.laws.values())
@@ -186,7 +191,8 @@ def _question(suite, project, law, steps, probe, folder):
                 cases=cases + 1 if combined else 1)
 
 
-def _execute(suite, project, law, layout, steps, plans, folder, data):
+def observe_candidates(suite, project, law, path, steps, plans, folder, data, build):
+    """Replay questions against exactly the source bytes previously checked for each plan."""
     if _SOURCE in project.files:
         raise ValueError(f"{_SOURCE} already exists")
     bodies = []
@@ -199,13 +205,13 @@ def _execute(suite, project, law, layout, steps, plans, folder, data):
     base = project.with_test_sources({_SOURCE: source})
     if not set(tests) <= base.tests.keys():
         raise ValueError("unresolved observation test")
-    path = folder / _SOURCE
-    path.parent.mkdir(parents=True)
-    path.write_bytes(source)
-    data.update(source=path.relative_to(suite.evidence).as_posix(), source_sha256=digest(source), runs=[])
+    dest = folder / _SOURCE
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(source)
+    data.update(source=dest.relative_to(suite.evidence).as_posix(), source_sha256=digest(source), runs=[])
     for plan in plans:
-        plain, _ = intervene(base, layout, plan)
-        if plain.hashes[layout["path"]] != plan["source_sha256"]:
+        plain = build(base, plan)
+        if plain.hashes[path] != plan["source_sha256"]:
             raise ValueError("the implementation changed since verification")
         run = dict(rank=plan["rank"], source_sha256=plan["source_sha256"])
         data["runs"].append(run)
@@ -214,6 +220,11 @@ def _execute(suite, project, law, layout, steps, plans, folder, data):
         for probe in data["probes"]:
             response = _response(probe, plan["rank"], pairs[probe["test"]], output, suite.evidence)
             probe["responses"].append(response)
+
+
+def _execute(suite, project, law, layout, steps, plans, folder, data):
+    observe_candidates(suite, project, law, layout["path"], steps, plans, folder, data,
+                       lambda base, plan: intervene(base, layout, plan)[0])
 
 
 def distinguish(suite, project, law, layout, steps, result, work, *, generalize_limit=None):

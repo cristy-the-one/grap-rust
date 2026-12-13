@@ -5,6 +5,7 @@ import json
 
 from .diagnosis_review import diagnosis_review
 from .review import _STYLE
+from .synthesis_review import synthesis_review
 
 
 _CSS = """
@@ -157,6 +158,8 @@ def render_challenge(data):
 <h1>{title}</h1><p>{summary}</p></header><div class="stats">"""]
     body.extend(f'<div><strong>{count}</strong>{label}</div>' for count, label in stats)
     body.append('</div><nav>')
+    if "synthesis" in data:
+        body.append('<a href="#synthesis">State synthesis</a>')
     if regression := data.get("regression"):
         body.append(f'<a href="{escape(regression["rules"])}">Replay laws</a>'
                     f'<a href="{escape(regression["source"])}">Focused Rust test</a>')
@@ -169,6 +172,8 @@ def render_challenge(data):
     body.append('</nav>')
     for issue in data.get("issues", []):
         body.append(f'<article><b>Incomplete evidence</b><p>{escape(issue)}</p></article>')
+    if "synthesis" in data:
+        body.extend(synthesis_review(data["synthesis"]))
     body.append('<h2>Requirements and observations</h2>')
     for key, law in sorted(laws.items(), key=lambda item: "witness" not in item[1]):
         body.extend(_law(key, law, data["claims"][law["requirement"]]))
