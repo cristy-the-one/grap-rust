@@ -154,6 +154,8 @@ def controllers(session, number, suite, report, origin):
     documents, models, layout, path = certified(session, number, replace(suite, evidence=origin), report)
     plans, variants = [], []
     for rank, doc in documents.items():
+        if doc["controller"]["family"] == "hidden":
+            raise ValueError("use --joint to investigate hidden states")
         if doc["controller"]["family"] == "timed":
             raise ValueError("use --joint to investigate multi-region timing")
         original = archive(project, suite, report, doc, layout, path, rank)

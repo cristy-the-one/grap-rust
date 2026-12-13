@@ -86,7 +86,7 @@ def _verify(suite, base, data, layout, plan, folder, project, result):
     plan.update(state="verified", patch=dest.relative_to(suite.evidence).as_posix(), patch_sha256=digest(patch))
 
 
-def _experiments(suite, project, result, data, layout, laws, folder):
+def _experiments(suite, project, result, data, layout, laws, folder, stage):
     base = _prepare(suite, project, result, folder, data)
     pending = data["candidates"]
     data["candidates"] = tried = []
@@ -109,18 +109,15 @@ def _experiments(suite, project, result, data, layout, laws, folder):
             tests.append(ex["test"])
             histories.append(dict(steps=ex["steps"]))
             data["sources"][ex["source"]] = ex["source_sha256"]
-            refined = state_inference.infer([*laws, dict(cases=histories)], data["limit"],
-                                            expanded="timed" in data, guarded="guarded" in data,
-                                            composed="composed" in data)
+            refined = state_inference.fit([*laws, dict(cases=histories)], data["limit"], stage)
             if refined["state"] == "conflict":
                 plan["remaining_fits"] = 0
                 data["conflict"] = refined["conflict"]
                 break
-            for mode in ("timed", "guarded", "composed"):
-                if mode in refined:
-                    data[mode]["truncated"] |= refined[mode]["truncated"]
-            if "composed" in refined:
-                data["composed"]["sampled"] |= refined["composed"]["sampled"]
+            if stage != "scalar":
+                for flag in ("truncated", "sampled"):
+                    if flag in refined[stage]:
+                        data[stage][flag] |= refined[stage][flag]
             plan["remaining_fits"] = refined["fits"]
             previous = [state_certificate.program(p) for p in tried]
             pending = [p for p in refined["candidates"] if state_certificate.program(p) not in previous]
@@ -146,7 +143,7 @@ def _compare(suite, project, laws, data, layout, plans, folder):
 
 
 def synthesize(project, links, rules, result, checks, evidence, timeout, lock, limit, compare, *,
-               proof_limit=None, adequacy_depth=None, interview=None, expanded=False, guarded=False, composed=False):
+               proof_limit=None, adequacy_depth=None, interview=None, stage="scalar"):
     """Infer once per method across all its library laws. Never adopt an exploratory answer."""
     groups = defaultdict(list)
     for key, law in result["laws"].items():
@@ -183,14 +180,14 @@ def synthesize(project, links, rules, result, checks, evidence, timeout, lock, l
             path = project.functions[function]["path"]
             data.update(path=path, original_sha256=project.hashes[path], fields=layout["fields"],
                         histories=sum(len(law["cases"]) for law in laws))
-            data.update(state_inference.infer(laws, limit, expanded=expanded, guarded=guarded, composed=composed))
+            data.update(state_inference.fit(laws, limit, stage))
             if adequacy_depth is not None:
                 status = "planned" if result["state"] == "preview" and data["candidates"] else "insufficient"
                 data["adequacy"] = dict(state=status, depth=adequacy_depth)
             if not data["candidates"] or result["state"] == "preview":
                 continue
             folder = evidence / "synthesis" / keys[0]
-            _experiments(suite, project, result, data, layout, laws, folder)
+            _experiments(suite, project, result, data, layout, laws, folder, stage)
             verified = [p for p in data["candidates"] if p["state"] == "verified"]
             incomplete = any(p["state"] == "incomplete" for p in data["candidates"])
             state = "conflict" if "conflict" in data else "incomplete" if incomplete else "refuted"

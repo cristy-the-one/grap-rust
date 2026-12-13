@@ -67,6 +67,10 @@ def _step(plan, memory, edge, now, cap):
     """Advance the clock, read, then update. A saturated age stays saturated until a write."""
     family, event = plan["family"], edge["event"]
     out, action = plan["outputs"][event], plan["actions"][event]
+    if family == "hidden":
+        # Every event resets the clock. Only the finite state survives a step.
+        band = sum(edge.get("after_us", 0) >= cut for cut in action["cuts"])
+        return out["values"][memory][band], action["next"][memory][band]
     if family in ("u64", "Option<u64>") and memory is not None:
         memory = min(cap, memory + edge.get("after_us", 0))
     kind = out["kind"]
@@ -124,7 +128,8 @@ def explore(model, plan, limit):
 
     # Equal abstract states have identical outputs and updates. Arriving earlier
     # permits at least every continuation possible from a later occurrence.
-    initial = {"stateless": None, "bool": False, "u64": 0, "Option<u64>": None, "timed": timed.INITIAL}[family]
+    initial = {"stateless": None, "bool": False, "u64": 0, "Option<u64>": None,
+               "timed": timed.INITIAL, "hidden": 0}[family]
     if caps and timed.tracks_order(plan):
         initial = (*initial, None)
     horizon = caps[timed.START] if caps else cap if absolute else 0

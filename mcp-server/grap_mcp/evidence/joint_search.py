@@ -46,6 +46,8 @@ def narrow(pool, question, output):
 def max_responses(plans):
     """Upper bound on the number of different answers to any one event."""
     def possible(out):
+        if out["kind"] == "states":
+            return (v for row in out["values"] for v in row)
         if out["kind"] == "regions":
             return timed.values(out)
         return (v for k, v in out.items() if k in ("value", "absent", "low", "high"))

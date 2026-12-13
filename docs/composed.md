@@ -5,6 +5,10 @@ can take a different amount of time. A passing sample can also cancel a
 pending failure. Grap can now infer both transitions and their timer
 updates from [observed histories](../examples/fault-monitor/rules.json).
 
+For a controller that only emits notifications, try the
+[link watcher](hidden.md). It learns how many states must be remembered
+between inputs and uses the gap since the last input for timing.
+
 The example distinguishes **when a transition was requested** from
 **when the state was read**. Consider three runs starting with
 `fail` at 1 µs. Times below are absolute.

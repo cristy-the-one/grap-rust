@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "project": "link_watcher",
+  "laws": [
+    {
+      "id": "link",
+      "kind": "state_machine",
+      "requirement": "LINK",
+      "driver": "library",
+      "initial": "idle",
+      "terminal": [],
+      "depth": 7,
+      "observations": {"0": "quiet", "1": "link lost", "-1": "link restored"},
+      "transitions": [
+        {"from": "idle", "event": "miss", "after_us": 1, "to": "one", "expect": 0},
+        {"from": "idle", "event": "good", "after_us": 4, "to": "idle", "expect": 0},
+        {"from": "one", "event": "miss", "after_us": 1, "to": "two", "expect": 0},
+        {"from": "one", "event": "good", "after_us": 4, "to": "idle", "expect": 0},
+        {"from": "two", "event": "miss", "after_us": 1, "to": "lost", "expect": 1},
+        {"from": "two", "event": "good", "after_us": 4, "to": "idle", "expect": 0},
+        {"from": "lost", "event": "miss", "after_us": 1, "to": "lost", "expect": 0},
+        {"from": "lost", "event": "good", "after_us": 4, "to": "checking", "expect": 0},
+        {"from": "checking", "event": "miss", "after_us": 1, "to": "lost", "expect": 0},
+        {"from": "checking", "event": "good", "after_us": 1, "to": "checking", "expect": 0},
+        {"from": "checking", "event": "good", "after_us": 4, "to": "idle", "expect": -1}
+      ]
+    },
+    {
+      "id": "burst",
+      "kind": "state_machine",
+      "requirement": "LINK",
+      "driver": "library",
+      "initial": "idle",
+      "terminal": ["done"],
+      "depth": 6,
+      "observations": {"0": "quiet", "1": "link lost", "-1": "link restored"},
+      "transitions": [
+        {"from": "idle", "event": "miss", "after_us": 1, "to": "a", "expect": 0},
+        {"from": "a", "event": "miss", "after_us": 1, "to": "b", "expect": 0},
+        {"from": "b", "event": "miss", "after_us": 1, "to": "c", "expect": 1},
+        {"from": "idle", "event": "good", "after_us": 1, "to": "cleared", "expect": 0},
+        {"from": "a", "event": "good", "after_us": 1, "to": "cleared", "expect": 0},
+        {"from": "b", "event": "good", "after_us": 1, "to": "cleared", "expect": 0},
+        {"from": "cleared", "event": "miss", "after_us": 1, "to": "x", "expect": 0},
+        {"from": "x", "event": "miss", "after_us": 1, "to": "y", "expect": 0},
+        {"from": "y", "event": "miss", "after_us": 1, "to": "done", "expect": 1},
+        {"from": "c", "event": "good", "after_us": 1, "to": "sampled", "expect": 0},
+        {"from": "sampled", "event": "good", "after_us": 4, "to": "done", "expect": -1}
+      ]
+    }
+  ]
+}

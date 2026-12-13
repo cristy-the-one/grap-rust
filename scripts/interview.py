@@ -18,7 +18,7 @@ from grap_mcp.evidence.induction import induce  # noqa: E402
 from grap_mcp.evidence.induction_probes import boundaries  # noqa: E402
 from grap_mcp.evidence.induction_review import describe  # noqa: E402
 from grap_mcp.evidence.interview import decision_for, open_session  # noqa: E402
-from grap_mcp.evidence.interview_review import exclusion, guard_lines, label, ranks, word  # noqa: E402
+from grap_mcp.evidence.interview_review import exclusion, guard_lines, label, ranks, state_path, word  # noqa: E402
 from grap_mcp.evidence.joint import open_joint  # noqa: E402
 from grap_mcp.evidence.joint_recovery import expansion  # noqa: E402
 from grap_mcp.evidence.joint_review import description, outlook as joint_outlook  # noqa: E402
@@ -47,6 +47,8 @@ def _timing(row):
                 stage = "Conditional update search" if search.get("guarded") else "Expanded timing search"
                 if search.get("composed"):
                     stage = "Paired transition search"
+                if search.get("hidden"):
+                    stage = "Hidden state search"
                 print("  " + stage + (" (limit reached)" if search["truncated"] else ""))
                 if search.get("sampled"):
                     print("  The build shortlist covers only a sample of fitting designs.")
@@ -100,6 +102,11 @@ def _show(session):
         print(f'  Entering an output also accepts the earlier results  {prefix}')
     if mode == "deadlines":
         print(f'  Clock reference {q["stored_us"]} us   Elapsed {q["age_us"]} us')
+    if traces := q.get("state_trace"):
+        print("  Predicted hidden states from startup")
+        for trace in traces:
+            print(f'    #{trace["rank"]}  {trace["timing"]}  {state_path(trace)}  '
+                  f'{q["event"]} returns {trace["result"]} and moves to S{trace["target"]}')
     if entries := q.get("guard_trace"):
         print("  Conditional updates predicted by the models")
         for line in guard_lines(entries):
@@ -172,6 +179,8 @@ def main(argv=None):
                         help="resynthesize after a joint answer eliminates every remaining program")
     parser.add_argument("--expand", action="store_true",
                         help="include --recover and try timed, guarded and paired transitions in sequence")
+    parser.add_argument("--hidden", action="store_true",
+                        help="learn a finite controller from distinguishing event sequences")
     parser.add_argument("--composed", action="store_true",
                         help="infer two timed transitions into and out of an observed mode in the source session")
     parser.add_argument("--timed", action="store_true",
@@ -195,6 +204,8 @@ def main(argv=None):
         parser.error("--recover needs --joint")
     if args.expand and not args.joint:
         parser.error("--expand needs --joint")
+    if args.hidden and (args.induce or args.deadlines):
+        parser.error("use --joint to investigate hidden states")
     if (args.timed or args.guarded or args.composed) and (args.induce or args.deadlines):
         parser.error("use --joint to investigate multi-region timing")
     if (args.interactive or args.answer is not None or args.recover or args.expand) and not args.run:
@@ -212,7 +223,7 @@ def main(argv=None):
     try:
         session = open_session(CargoProject(args.project), args.profile, args.laws, args.session,
                                law=args.law, limit=args.limit, depth=args.depth, proof_limit=args.proof_limit,
-                               expanded=args.timed, guarded=args.guarded, composed=args.composed)
+                               expanded=args.timed, guarded=args.guarded, composed=args.composed, hidden=args.hidden)
         if args.induce:
             return _induce(session, args)
         if args.deadlines or args.joint:

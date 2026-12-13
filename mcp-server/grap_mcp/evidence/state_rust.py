@@ -126,7 +126,31 @@ def _condition(guard, clock):
             f"(Some(__a), Some(__b)) if __a {op} __b)")
 
 
+def _hidden_arm(plan, event, clock):
+    action = plan["actions"][event]
+    lines = []
+    uses_time = any(a["cuts"] for a in plan["actions"].values())
+    if uses_time and clock in ("__next", "__output", "__band"):
+        lines.append(f"let __time = {clock};")
+        clock = "__time"
+    if action["cuts"]:
+        tests = [f"usize::from({clock} - self.last_event_us >= {c})" for c in action["cuts"]]
+        lines.append('let __band = ' + ' + '.join(tests) + ';')
+    lines.append("let (__next, __output) = match self.phase {")
+    for state, (targets, values) in enumerate(zip(action["next"], plan["outputs"][event]["values"])):
+        cells = [f"({t}, {v})" for t, v in zip(targets, values)]
+        expr = f'[{", ".join(cells)}][__band]' if len(set(cells)) > 1 else cells[0]
+        lines.append(f"    {state} => {expr},")
+    lines.extend(["    _ => unreachable!(),", "};", "self.phase = __next;"])
+    if uses_time:
+        lines.append(f"self.last_event_us = {clock};")
+    lines.append("__output")
+    return "{\n    " + "\n    ".join(lines) + "\n}"
+
+
 def _arm(plan, event, clock):
+    if plan["family"] == "hidden":
+        return _hidden_arm(plan, event, clock)
     out = plan["outputs"][event]
     if out["kind"] == "regions":
         rules = [_intervals(r, clock) for r in out["branches"]]
@@ -160,7 +184,10 @@ def implement(project, function, layout, plan):
     fallback = layout["fallback"]
     arms.append(f'            _ => {fallback},')
     fields = {}
-    if plan["family"] == "timed":
+    if plan["family"] == "hidden":
+        uses_time = any(a["cuts"] for a in plan["actions"].values())
+        fields = dict(clocks=int(uses_time))
+    elif plan["family"] == "timed":
         rules = [r for out in plan["outputs"].values() for r in out.get("branches", ())]
         actions = plan["actions"].values()
         slots = [r["clock"] for r in rules if r["clock"] != timed.START]

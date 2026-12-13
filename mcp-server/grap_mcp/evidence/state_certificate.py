@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from . import state_inference, state_rust, timed
+from . import hidden, state_inference, state_rust, timed
 from .cargo_impact import load_links
 from .cargo_laws import compile_laws
 from .cargo_project import digest, source_patch
@@ -14,6 +14,7 @@ from .replay import _unique
 FORMAT = "grap-controller-proof-v1"
 TIMED_FORMAT = "grap-controller-proof-v2"
 GUARDED_FORMAT = "grap-controller-proof-v3"
+HIDDEN_FORMAT = "grap-controller-proof-v4"
 _MAX = 2**64 - 1
 
 
@@ -31,6 +32,8 @@ def _unsigned(value, maximum=_MAX):
 
 
 def format_for(code):
+    if code["family"] == "hidden":
+        return HIDDEN_FORMAT
     if code["family"] == "timed" and any(timed.guards(code)):
         return GUARDED_FORMAT
     return TIMED_FORMAT if code["family"] == "timed" else FORMAT
@@ -95,12 +98,46 @@ def program(plan):
     return dict(family=plan["family"], actions=plan["actions"], outputs=outputs)
 
 
+def _validate_hidden(code):
+    """All states must have a total response and successor for every delay band."""
+    size = None
+    boundaries = 0
+    for event, op in code["actions"].items():
+        out = code["outputs"][event]
+        _keys(op, ("cuts", "next"))
+        _keys(out, ("kind", "values"))
+        cuts = op["cuts"]
+        _require(isinstance(cuts, list) and len(cuts) <= hidden.MAX_CUTS
+                 and all(_unsigned(c) and c for c in cuts) and cuts == sorted(set(cuts)),
+                 "invalid inter-event delays")
+        boundaries += len(cuts)
+        _require(out["kind"] == "states" and isinstance(op["next"], list)
+                 and isinstance(out["values"], list), "invalid state table")
+        if size is None:
+            size = len(op["next"])
+        _require(1 <= size <= hidden.MAX_STATES and len(op["next"]) == len(out["values"]) == size,
+                 "inconsistent state count")
+        for targets, values in zip(op["next"], out["values"]):
+            _require(isinstance(targets, list) and isinstance(values, list)
+                     and len(targets) == len(values) == len(cuts) + 1
+                     and all(_unsigned(t, size - 1) for t in targets) and all(map(_i32, values)),
+                     "invalid state transition")
+    _require(size and boundaries <= hidden.MAX_CUTS, "invalid hidden controller size")
+    reached = {0}
+    for _ in range(size):
+        reached.update({t for op in code["actions"].values() for s in reached for t in op["next"][s]})
+    _require(len(reached) == size, "unreachable controller state")
+
+
 def _validate_program(code, events):
     _keys(code, ["family", "actions", "outputs"])
     family = code["family"]
     _require(isinstance(family, str) and family in state_inference._INITIAL, "unknown controller family")
     _keys(code["actions"], events)
     _keys(code["outputs"], events)
+    if family == "hidden":
+        _validate_hidden(code)
+        return
     for event in events:
         if family == "timed":
             _validate_timed(code["actions"][event], code["outputs"][event])
@@ -168,6 +205,10 @@ def check_invariant(model, code, rows):
             return q, memory, min(t, caps[timed.START])
         if family == "stateless":
             memory = None
+        elif family == "hidden":
+            # At the start of every outgoing edge the previous timestamp
+            # equals the current arrival time, so no age needs to be stored.
+            memory = stored[0]
         elif family == "bool" or stored is None:
             memory = stored
         else:
@@ -194,6 +235,10 @@ def check_invariant(model, code, rows):
         elif family == "bool":
             _require(type(age) is bool, "expected Boolean state")
             stored = age
+        elif family == "hidden":
+            size = len(next(iter(code["actions"].values()))["next"])
+            _require(_unsigned(age, size - 1), "invalid hidden state")
+            stored = (age, t)
         elif family == "Option<u64>" and age is None:
             stored = None
         else:
@@ -238,11 +283,67 @@ def check_invariant(model, code, rows):
     return dict(states=len(nodes), checks=checks, overflow=overflow, cap_us=ceiling)
 
 
-def check(doc, project, laws, rules_ref, profile_ref, source, patch):
+def check_separation(models, code, bound, witnesses):
+    """Check a state lower bound directly against the external law tables.
+
+    Each pair of prefixes must disagree on a shared continuation. Verify
+    complete paths within individual laws, with no stitching at shared names.
+    The lower bound is independent of the candidate's actual state numbers.
+    """
+    size = len(next(iter(code["actions"].values()))["next"])
+    _require(_unsigned(bound, size) and bound > 0 and isinstance(witnesses, list)
+             and len(witnesses) == bound * (bound - 1) // 2, "invalid state lower bound")
+    tables = []
+    for model in models.values():
+        edges = {(r["from"], r["event"], r.get("after_us", 0)): (r["expect"], r["to"])
+                 for r in model["transitions"]}
+        tables.append((model["initial"], edges))
+
+    def verify(path, length):
+        _require(isinstance(path, list) and length <= len(path) <= 65536, "invalid distinguishing history")
+        active, word, raw, now = tables, [], [], 0
+        for step in path:
+            _keys(step, ("event", "after_us", "expect"))
+            event, delay, output = step["event"], step["after_us"], step["expect"]
+            _require(isinstance(event, str) and event in code["actions"] and _unsigned(delay) and _i32(output),
+                     "invalid distinguishing input")
+            now += delay
+            active = [(edge[1], edges) for state, edges in active
+                      if (edge := edges.get((state, event, delay))) and edge[0] == output]
+            _require(active and now <= _MAX, "distinguishing history is not required by any single law")
+            band = sum(delay >= cut for cut in code["actions"][event]["cuts"])
+            word.append((event, band))
+            raw.append((event, delay))
+        return tuple(word[:-length]), word[-length:], tuple(raw[:-length]), raw[-length:], output
+
+    pairs, prefixes = set(), {}
+    exact = True
+    for item in witnesses:
+        _keys(item, ("paths", "length"))
+        paths, length = item["paths"], item["length"]
+        _require(isinstance(paths, list) and len(paths) == 2 and _unsigned(length) and length,
+                 "invalid separating pair")
+        a, u, raw_a, raw_u, x = verify(paths[0], length)
+        b, v, raw_b, raw_v, y = verify(paths[1], length)
+        _require(a != b and u == v and x != y, "histories do not separate two states")
+        pair = frozenset((a, b))
+        _require(pair not in pairs, "duplicate separating pair")
+        pairs.add(pair)
+        left = prefixes.setdefault(a, raw_a)
+        right = prefixes.setdefault(b, raw_b)
+        exact &= raw_u == raw_v and left == raw_a and right == raw_b
+    _require(bound == 1 or len(prefixes) == bound, "incomplete pairwise state separation")
+    return dict(states=size, minimum=bound, pairs=len(pairs), exact_delays=exact)
+
+
+def check(doc, project, laws, rules_ref, profile_ref, source, patch, *, details=None):
     """Bind all library laws for this method to the program and reproduce both artifacts."""
-    _keys(doc, ("format", "revision", "function", "profile_sha256", "rules_sha256", "source_sha256",
-                "patch_sha256", "controller", "invariants"))
-    _require(doc["format"] in (FORMAT, TIMED_FORMAT, GUARDED_FORMAT), "unknown proof format")
+    fields = ["format", "revision", "function", "profile_sha256", "rules_sha256", "source_sha256",
+              "patch_sha256", "controller", "invariants"]
+    if isinstance(doc, dict) and doc.get("format") == HIDDEN_FORMAT:
+        fields.extend(("lower_bound", "distinctions"))
+    _keys(doc, fields)
+    _require(doc["format"] in (FORMAT, TIMED_FORMAT, GUARDED_FORMAT, HIDDEN_FORMAT), "unknown proof format")
     _require(doc["revision"] == project.revision, "different project snapshot")
     _require(doc["profile_sha256"] == profile_ref["sha256"] and doc["rules_sha256"] == rules_ref["sha256"],
              "different profile or laws")
@@ -260,14 +361,19 @@ def check(doc, project, laws, rules_ref, profile_ref, source, patch):
     path = project.functions[function]["path"]
     _require(doc["source_sha256"] == digest(source) and candidate.files[path] == source, "source mismatch")
     _require(doc["patch_sha256"] == digest(patch) and source_patch(project, {path: source}) == patch, "patch mismatch")
-    return {k: check_invariant(model, code, doc["invariants"][k]) for k, model in models.items()}
+    counts = {k: check_invariant(model, code, doc["invariants"][k]) for k, model in models.items()}
+    if code["family"] == "hidden":
+        separation = check_separation(models, code, doc["lower_bound"], doc["distinctions"])
+        if details is not None:
+            details.update(separation)
+    return counts
 
 
-def check_file(project, profile, rules, certificate):
+def check_file(project, profile, rules, certificate, *, details=None):
     """Use only the caller's inputs and fixed neighboring artifacts. Never execute project code."""
     links, profile_ref = load_links(project, profile)
     laws, rules_ref, _ = compile_laws(project, links, rules, expand_replays=True)
     doc = json.loads(certificate.read_bytes(), object_pairs_hook=_unique)
     source = certificate.with_name("implementation.rs").read_bytes()
     patch = certificate.with_name("verified.patch").read_bytes()
-    return check(doc, project, laws, rules_ref, profile_ref, source, patch)
+    return check(doc, project, laws, rules_ref, profile_ref, source, patch, details=details)

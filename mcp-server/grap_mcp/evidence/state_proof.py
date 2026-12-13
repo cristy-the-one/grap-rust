@@ -1,6 +1,6 @@
 """Connect unbounded model checks to the candidate builds and confirmed training examples."""
 
-from . import state_certificate
+from . import hidden, state_certificate
 from .cargo_laws import rust_source
 from .cargo_project import digest
 from .impact_campaign import save
@@ -66,8 +66,11 @@ def prove(suite, project, result, data, plan, candidate, patch, folder):
                profile_sha256=result["profile"]["sha256"], rules_sha256=result["rules"]["sha256"],
                source_sha256=plan["source_sha256"], patch_sha256=digest(patch),
                controller=code, invariants=invariants)
+    if code["family"] == "hidden":
+        doc.update(lower_bound=plan["lower_bound"], distinctions=plan["distinctions"])
+        proof["separation"] = {}
     counts = state_certificate.check(doc, project, suite.laws, result["rules"], result["profile"],
-                                     candidate.files[data["path"]], patch)
+                                     candidate.files[data["path"]], patch, details=proof.get("separation"))
     if any(proof["models"][key] != dict(stats, state="closed") for key, stats in counts.items()):
         raise ValueError("the independent invariant check disagreed with the search")
     dest = folder / "certificate.json"
@@ -82,6 +85,8 @@ def record_proof(graph, result, plan):
         node = proof["node"] = graph.add_node(proof["sha256"], "VerificationCertificate")
         graph.add_edge(plan["node"], node, 1.0, dict(role="certified_by", file=proof["certificate"],
                                                     source_sha256=plan["source_sha256"]))
+        if plan["family"] == "hidden":
+            hidden.record(graph, node, proof["sha256"], plan, plan["distinctions"])
         for key, counts in proof["models"].items():
             graph.add_edge(node, result["laws"][key]["node"], 1.0,
                            dict(role="covers", states=counts["states"], checks=counts["checks"]))

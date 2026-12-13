@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pygrap
 
-from . import induction_models as models, state_rust
+from . import hidden, induction_models as models, state_rust
 from .cargo_laws import MAX_CASES, MAX_LAWS, write_suite
 from .cargo_project import digest
 from .distinguish import observe_candidates, observe_original
@@ -54,6 +54,9 @@ def _evidence(folder, row, rounds):
         previous = node
     for plan in row["designs"]:
         proof = graph.add_node(plan["proof_sha256"], "VerificationCertificate")
+        if plan["family"] == "hidden":
+            certificate = _read(folder.parent / plan["certificate"])
+            hidden.record(graph, proof, plan["proof_sha256"], plan, certificate["distinctions"])
         edge = dict(role="checked_against", rank=plan["rank"], certificate=plan["certificate"])
         if "structure" in plan:
             edge["structure"] = plan["structure"]

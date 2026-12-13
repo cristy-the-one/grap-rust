@@ -3,7 +3,7 @@
 from collections import Counter
 from html import escape
 
-from . import timed
+from . import hidden_review, timed
 from .adequacy_review import adequacy_review
 from .diagnosis_review import _events, _link
 
@@ -33,6 +33,14 @@ def _search(data):
     yield (f'<p>Original fields · <code>{fields}</code></p>'
            f'<p>Tested update rules against {data["prefixes"]} distinct prefixes from {data["histories"]} '
            'expanded histories. Each event reads the previous state before updating it.</p>')
+    if info := data.get("hidden"):
+        yield (f'<p>Tested {info["alphabets"]} delay partitions and {info["tried"]} state choices. '
+               'A different response to the same continuation forces two histories into different states.</p>')
+        if info["truncated"]:
+            yield '<p>The search reached a limit. Additional structures may fit.</p>'
+        if info["sampled"]:
+            yield '<p>The build shortlist covers only a sample of fitting controllers.</p>'
+        return
     if info := data.get("timed"):
         stop = " A search limit was reached." if info["truncated"] else ""
         yield (f'<p>Bounded search over {info["clocks"]} clock histories and {info["modes"]} mode '
@@ -100,7 +108,7 @@ def _proof(plan):
                f'<p>{escape(plan["reason"])}</p></article>')
 
 
-def _candidates(data):
+def _policies(data):
     plans = data["candidates"]
     if not plans:
         return
@@ -127,6 +135,16 @@ def _candidates(data):
             yield f'<td{css}><b>{escape(action.capitalize())}</b> · {out}</td>'
         yield '</tr>'
     yield '</tbody></table></div>'
+
+
+def _candidates(data):
+    plans = data["candidates"]
+    if not plans:
+        return
+    if "hidden" in data:
+        yield from hidden_review.controllers(plans)
+    else:
+        yield from _policies(data)
     if "cases" in data:
         yield (f'<p>Each build starts with {data["cases"]} cases across all supplied laws. '
                'Every selected test runs twice. Patches are separate alternatives.</p>')

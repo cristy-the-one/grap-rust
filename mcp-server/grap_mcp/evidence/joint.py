@@ -1,6 +1,6 @@
 """Ask one question across every certified controller and its compatible timings."""
 
-from . import joint_policy, joint_recovery, joint_search, timed
+from . import hidden, joint_policy, joint_recovery, joint_search, timed
 from .controller_interview import ControllerInterview, _evidence, open_branch
 from .joint_review import render_joint
 
@@ -109,6 +109,7 @@ class JointSession(ControllerInterview):
             # follow the same guard path on this concrete question.
             active = {f["rank"]: self.documents[f["rank"]]["controller"] for f in pool}
             timed.explain_prefix(result["question"], active)
+            hidden.explain(result["question"], active)
             policy, tree = joint_policy.build(result, laws, self.target, self.codes, excluded, depth, slots)
             result["policy"] = policy
         return result, tree

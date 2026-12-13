@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from itertools import product
 
-from . import composed_fit, guarded_fit, timed, timed_fit
+from . import composed_fit, guarded_fit, hidden as mealy, hidden_fit, timed, timed_fit
 
 # Update choices are in preference order. Refresh never activates an empty register.
 _FAMILIES = {
@@ -14,8 +14,30 @@ _FAMILIES = {
     "u64": ("keep", "stamp", "clear"),
     "Option<u64>": ("keep", "clear", "refresh", "stamp"),
 }
-_INITIAL = {"stateless": 0, "bool": False, "u64": 0, "Option<u64>": None, "timed": timed.INITIAL}
+_INITIAL = {"stateless": 0, "bool": False, "u64": 0, "Option<u64>": None,
+            "timed": timed.INITIAL, "hidden": mealy.INITIAL}
 MAX_EVENTS = 6
+FITTERS = {"timed": timed_fit, "guarded": guarded_fit, "composed": composed_fit, "hidden": hidden_fit}
+
+
+def select(expanded=False, guarded=False, composed=False, hidden=False):
+    """Keep earlier flag precedence while isolating finite-state synthesis."""
+    if hidden:
+        if expanded or guarded or composed:
+            raise ValueError("use --hidden separately from --timed, --guarded and --composed")
+        return "hidden"
+    if composed:
+        return "composed"
+    if guarded:
+        return "guarded"
+    return "timed" if expanded else "scalar"
+
+
+def flags(stage):
+    """Preserve the option names used in sealed interview contexts."""
+    if stage == "scalar":
+        return {}
+    return {"expanded" if stage == "timed" else stage: True}
 
 
 def _examples(laws):
@@ -47,6 +69,8 @@ def _history(rows, index):
 
 def _advance(initial, prior, op, now):
     if isinstance(op, dict):
+        if "next" in op:
+            return mealy.advance(prior, op, now)
         return timed.update(prior, op, now)
     if op == "keep":
         return prior
@@ -132,20 +156,20 @@ def _family(rows, events, mutable, family, limit):
     return summary, [candidate for _, candidate in shortlist]
 
 
-def infer(laws, limit, *, expanded=False, guarded=False, composed=False):
-    """Exhaust scalar policies, or search a bounded set of factored timed policies."""
+def infer(laws, limit, *, expanded=False, guarded=False, composed=False, hidden=False):
+    """Fit the selected grammar using only observed histories."""
+    return fit(laws, limit, select(expanded, guarded, composed, hidden))
+
+
+def fit(laws, limit, stage):
     rows, conflict = _examples(laws)
     if conflict:
         return dict(state="conflict", conflict=conflict, candidates=[])
     events = sorted({row[1] for row in rows})
     if not 1 <= len(events) <= MAX_EVENTS:
         raise ValueError(f"synthesis supports 1 to {MAX_EVENTS} distinct modeled events")
-    if composed:
-        return composed_fit.search(rows, limit)
-    if guarded:
-        return guarded_fit.search(rows, limit)
-    if expanded:
-        return timed_fit.search(rows, limit)
+    if stage != "scalar":
+        return FITTERS[stage].search(rows, limit)
     # A write after a final observation is unconstrained and cannot affect any labeled input.
     mutable = {rows[parent - 1][1] for parent, *_ in rows if parent}
     summaries, groups = [], []
@@ -164,6 +188,8 @@ def infer(laws, limit, *, expanded=False, guarded=False, composed=False):
 def _read(plan, state, event, now):
     output = plan["outputs"][event]
     kind = output["kind"]
+    if kind == "states":
+        return mealy.read(plan, state, event, now)
     if kind == "constant":
         return output["value"]
     if kind == "regions":

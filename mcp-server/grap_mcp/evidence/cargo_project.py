@@ -189,6 +189,8 @@ class CargoProject:
         """Replace only the private fields of a syntax-checked experimental controller."""
         declarations = {"stateless": "", "bool": "active: bool,",
                         "u64": "last_event_us: u64,", "Option<u64>": "last_event_us: Option<u64>,"}
+        if family == "hidden":
+            declarations[family] = "phase: u8," + ("\n    last_event_us: u64," if clocks else "")
         if family == "timed":
             if type(clocks) is not int or not 0 <= clocks <= 2 or type(mode) is not bool:
                 raise ValueError("invalid timed state layout")

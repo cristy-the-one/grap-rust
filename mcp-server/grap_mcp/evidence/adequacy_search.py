@@ -28,6 +28,16 @@ def _bound(zone, i, j, limit):
                  for row in zone)
 
 
+def _bands(zone, i, ref, cuts, values):
+    """Keep distinct successor bands even when their immediate outputs agree."""
+    for j, value in enumerate(values):
+        cell = _bound(zone, ref, i, -cuts[j - 1]) if j else zone
+        if cell is not None and j < len(cuts):
+            cell = _bound(cell, i, ref, cuts[j] - 1)
+        if cell is not None:
+            yield value, cell
+
+
 def _outputs(plans, states, event, i, zone, values=()):
     """Split all clocks, including earlier pulses, only at observable cutoffs."""
     k = len(values)
@@ -36,14 +46,13 @@ def _outputs(plans, states, event, i, zone, values=()):
         return
     plan, state = plans[k], states[k]
     rule = plan["outputs"][event]
-    if rule["kind"] == "regions":
-        ref, cuts, outputs = timed.segments(rule, state)
-        for j, value in enumerate(outputs):
-            cell = _bound(zone, ref, i, -cuts[j - 1]) if j else zone
-            if cell is not None and j < len(cuts):
-                cell = _bound(cell, i, ref, cuts[j] - 1)
-            if cell is not None:
-                yield from _outputs(plans, states, event, i, cell, (*values, value))
+    if rule["kind"] in ("regions", "states"):
+        if rule["kind"] == "states":
+            ref, cuts, outputs = state[1], plan["actions"][event]["cuts"], rule["values"][state[0]]
+        else:
+            ref, cuts, outputs = timed.segments(rule, state)
+        for value, cell in _bands(zone, i, ref, cuts, outputs):
+            yield from _outputs(plans, states, event, i, cell, (*values, value))
         return
     if rule["kind"] != "threshold" or state is None:
         value = _read(plan, state, event, i)
@@ -88,6 +97,10 @@ def _successor_cells(plans, states, event, now, zone, updates=()):
     for k in range(len(updates), len(plans)):
         plan, state = plans[k], states[k]
         action = plan["actions"][event]
+        if plan["family"] == "hidden":
+            for dest, cell in _bands(zone, now, state[1], action["cuts"], action["next"][state[0]]):
+                yield from _successor_cells(plans, states, event, now, cell, (*updates, (dest, now)))
+            return
         if isinstance(action, dict) and "guard" in action:
             for take, cell in _guard_zones(action["guard"], state, now, zone):
                 new = timed.write_registers(state, action, now) if take else state
@@ -155,7 +168,9 @@ def _probe(plans, steps, values, gap):
     lo, hi = 0, _MAX_US - previous
     for plan, state in zip(plans, states):
         rule = plan["outputs"][event]
-        if rule["kind"] == "regions":
+        if rule["kind"] == "states":
+            ref, cuts = state[1], plan["actions"][event]["cuts"]
+        elif rule["kind"] == "regions":
             ref, cuts, _ = timed.segments(rule, state)
         elif state is not None and rule["kind"] == "threshold" and rule["low"] != rule["high"]:
             ref, cuts = state, (rule["cutoff"],)

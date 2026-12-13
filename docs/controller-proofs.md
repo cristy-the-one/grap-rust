@@ -24,6 +24,12 @@ between clocks require their stamp order as well. If the two ages have
 both saturated, the older timestamp still matters. The checker follows
 the predecessor chain to verify the order using concrete timestamps.
 
+[Hidden controllers](hidden.md) use v4 certificates. Each event resets
+the reference time, so the invariant stores only the state number alongside
+the law state and arrival time. A second check replays pairs of histories
+against the laws to establish a lower bound on the number of states.
+The checker reports whether that bound relies on the selected delay bands.
+
 ## Reproduce the long failures
 
 [Build the Python extension](instrumentation.md#build-the-python-extension)

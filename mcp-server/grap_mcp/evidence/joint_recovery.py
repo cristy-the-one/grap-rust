@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from . import induction_models as models, model_gap, table_agreement, timed
+from . import induction_models as models, model_gap, state_inference, table_agreement, timed
 from .challenge import challenge
 from .challenge_review import render_challenge
 from .impact_campaign import save
@@ -13,12 +13,14 @@ def expansion(row):
     recovery = row.get("recovery", {})
     if row["state"] == "model_gap":
         return "timed"
-    if row["state"] == "no_design" and recovery.get("expanded") and not recovery.get("composed"):
+    if row["state"] == "no_design" and recovery.get("expanded") and not recovery.get("composed") and not recovery.get("hidden"):
         return "composed" if recovery.get("guarded") else "guarded"
     return None
 
 
 def grammar(program):
+    if program["family"] == "hidden":
+        return "hidden"
     if program["family"] != "timed":
         return "scalar"
     count = sum(1 for _ in timed.guards(program))
@@ -40,8 +42,7 @@ def build(session, folder, timeout):
     stage = session.search_stage
     report = challenge(session.project, session.profile, folder / "laws.json", search, run=True,
                        timeout=timeout, synthesis_limit=ctx["limit"], proof_limit=ctx["proof_limit"],
-                       interview=dict(law=ctx["law"], ask=False), expanded=stage == "timed",
-                       guarded=stage == "guarded", composed=stage == "composed")
+                       interview=dict(law=ctx["law"], ask=False), **state_inference.flags(stage))
     save(search / "challenge.json", report)
     (search / "review.html").write_text(render_challenge(report), encoding="utf-8", newline="")
     return restore(session, folder)
@@ -75,10 +76,10 @@ def restore(session, folder):
         summary["truncated"] = data.get(search, {}).get("truncated", False)
     if search in ("guarded", "composed"):
         summary["guarded"] = True
-    if search == "composed":
-        summary["composed"] = True
+    if search in ("composed", "hidden"):
+        summary[search] = True
         summary["sampled"] = data.get(search, {}).get("sampled", False)
-    declared = data.keys() & {"timed", "guarded", "composed"}
+    declared = data.keys() & state_inference.FITTERS.keys()
     expected = set() if search == "scalar" else {search}
     early_conflict = data["state"] == "conflict" and not data["candidates"]
     if declared != (set() if early_conflict else expected) or any(grammar(p) != search for p in data["candidates"]):

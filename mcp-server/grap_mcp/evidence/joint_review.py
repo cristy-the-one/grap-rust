@@ -2,7 +2,7 @@
 
 from html import escape
 
-from . import joint_recovery, timed
+from . import hidden, hidden_review, joint_recovery, timed
 from .deadline_review import _links, interval
 from .interview_review import _CSS, disagreement, exclusion, gap_cases, guard_review, label, word
 from .review import _STYLE
@@ -20,6 +20,8 @@ td small,th small{display:block;color:#546a75;font-weight:400}
 
 
 def _timing(family, plan):
+    if plan and plan["family"] == "hidden":
+        return hidden.describe(plan)
     fields = [f"{e} if {timed.describe_guard(op['guard'])}" for e, op in plan["actions"].items()
               if isinstance(op, dict) and "guard" in op] if plan else []
     fields.extend(f"{timed.describe_axis(e, plan)} {interval(pair)} µs" for e, pair in family["ranges"].items())
@@ -77,8 +79,11 @@ def _table(row, recovered):
     for f in row["structures"]:
         rank = f["rank"]
         plan = plans[rank]
-        actions = ", ".join(f"{e} {a}" for e, op in plan["actions"].items()
-                            if (a := timed.describe_action(op)) != "keep")
+        if plan["family"] == "hidden":
+            actions = "S0 at startup"
+        else:
+            actions = ", ".join(f"{e} {a}" for e, op in plan["actions"].items()
+                                if (a := timed.describe_action(op)) != "keep")
         rules = [f"{e} · {timed.describe_output(out, show_cuts=False)}" for e, out in plan["outputs"].items()
                  if out["kind"] == "regions"]
         details = "".join(f"<small>{escape(rule)}</small>" for rule in rules)
@@ -111,6 +116,8 @@ def _recovery(row, previous):
         title = "Searching for conditional state updates"
     if search.get("composed"):
         title = "Searching for timed transitions into and out of a mode"
+    if search.get("hidden"):
+        title = "Learning hidden states from the accepted histories"
     yield (f'<section class="info"><h3>{title}</h3>'
            f'<p>Requiring <strong>{answer["value"]}</strong> on <code>{escape(prompt)}</code> '
            f'eliminated all {search["rejected"]} remaining programs. '
@@ -207,6 +214,12 @@ def render_joint(previous, row):
                          'based on mode, elapsed time or clock order.</section>')
     if row["structures"]:
         parts.extend(_table(row, recovered))
+    if row["state"] == "resolved" and row["designs"][0]["family"] == "hidden":
+        parts.append('<h2>Selected controller</h2><section><p>Start in S0. Each cell gives the output '
+                     'and the next state. Delays run from the previous input or startup.</p><div class="scroll">')
+        parts.extend(hidden_review.state_table(row["designs"][0]))
+        parts.append('</div><p class="sub">The proof covers histories required by the laws and accepted '
+                     'answers. Other inputs show predictions of this program.</p></section>')
     if "basis" in row:
         numbers = ", ".join(map(str, row["basis"]["answers"]))
         scope = ("The compact suite retains all laws through the last recovery. These additional answers "

@@ -94,7 +94,19 @@ def guard_lines(entries):
         yield " · ".join([f'{item["event"]}@{item["us"]}', condition, *changes, ranks(g["rank"] for g in group)])
 
 
+def state_path(row):
+    return " → ".join(f"S{s}" for s in row["path"])
+
+
 def guard_review(q):
+    if traces := q.get("state_trace"):
+        yield '<details open><summary>Predicted hidden states</summary><div>'
+        yield '<p>Each path starts at S0 and follows the earlier events. State numbers belong to each design.</p>'
+        for trace in traces:
+            yield (f'<p><b>#{trace["rank"]} · {escape(trace["timing"])}</b><br>'
+                   f'<code>{state_path(trace)}</code> · {escape(q["event"])} returns '
+                   f'<b>{trace["result"]}</b> and moves to S{trace["target"]}</p>')
+        yield '</div></details>'
     if entries := q.get("guard_trace"):
         yield '<details open><summary>Conditional updates predicted by the models</summary><div>'
         for line in guard_lines(entries):

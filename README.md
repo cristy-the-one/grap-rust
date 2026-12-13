@@ -128,6 +128,12 @@ questions distinguish a 5 µs qualification delay and a 7 µs recovery
 delay. A second example learns a relay cycle in which each transition
 starts the other timer.
 
+**Discover states that a controller never reports** with
+[hidden-state inference](docs/hidden.md). The first two missed frames
+both return zero. One more miss reveals how much history matters.
+Grap learns a five-state link watcher, checks ten pairs of histories
+that force those states apart and asks two questions about recovery.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

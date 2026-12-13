@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "mcp-server"))
 
 import pygrap  # noqa: E402
-from grap_mcp.evidence import timed  # noqa: E402
+from grap_mcp.evidence import hidden, timed  # noqa: E402
 from grap_mcp.evidence.cargo_project import CargoProject  # noqa: E402
 from grap_mcp.evidence.challenge import challenge  # noqa: E402
 from grap_mcp.evidence.challenge_review import render_challenge  # noqa: E402
@@ -103,6 +103,8 @@ def main(argv=None):
                         help="infer smaller controllers from the supplied laws and verify them with --run")
     parser.add_argument("--synthesis-limit", type=int,
                         help="maximum implementations per method (1-8, default 2 or 8 with adequacy or timed searches)")
+    parser.add_argument("--hidden", action="store_true",
+                        help="include --prove and infer hidden states and inter-event delay bands")
     parser.add_argument("--composed", action="store_true",
                         help="include --prove and infer two timed transitions into and out of an observed mode")
     parser.add_argument("--guarded", action="store_true",
@@ -133,7 +135,7 @@ def main(argv=None):
                            generalize=args.generalize, generalize_limit=args.generalize_limit,
                            synthesize=args.synthesize, synthesis_limit=args.synthesis_limit,
                            prove=args.prove, proof_limit=args.proof_limit, expanded=args.timed, guarded=args.guarded,
-                           composed=args.composed,
+                           composed=args.composed, hidden=args.hidden,
                            adequacy=args.adequacy, adequacy_depth=args.adequacy_depth)
         save(args.out / "challenge.json", result)
         with (args.out / "review.html").open("x", encoding="utf-8", newline="") as file:
@@ -168,6 +170,12 @@ def main(argv=None):
         for data in result.get("synthesis", []):
             print(f'  Synthesis  {data["function"]}  {data["state"]}  {data.get("reason", "")}'.rstrip())
             for family in data.get("families", []):
+                if family["family"] == "hidden":
+                    info = data["hidden"]
+                    print(f'    Hidden states  {info["alphabets"]} delay partitions  {info["tried"]} state choices')
+                    if info["truncated"] or info["sampled"]:
+                        print("    The search or build limit was reached. Other designs may fit.")
+                    continue
                 print(f'    {family["family"]}  {family["fits"]}/{family["tried"]} policies fit')
             if data.get("timed", {}).get("truncated"):
                 print("    Timed search reached a limit. Additional designs may fit.")
@@ -181,6 +189,9 @@ def main(argv=None):
                     print("    The build shortlist covers only a sample of fitting designs.")
             for plan in data["candidates"]:
                 print(f'    #{plan["rank"]}  {plan["family"]}  {plan["state"]}  {plan.get("reason", "")}'.rstrip())
+                if plan["family"] == "hidden":
+                    print(f'      {hidden.describe(plan)}  lower bound {plan["lower_bound"]}  '
+                          f'{len(plan["distinctions"])} distinguishing pairs  {len(plan["defaults"])} defaults')
                 for event, op in plan["actions"].items():
                     if isinstance(op, dict) and "guard" in op:
                         print(f'      {event}  {timed.describe_action(op)}')

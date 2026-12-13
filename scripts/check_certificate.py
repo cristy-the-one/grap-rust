@@ -21,7 +21,8 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="print counts per law as JSON")
     args = parser.parse_args(argv)
     try:
-        stats = check_file(CargoProject(args.project), args.profile, args.laws, args.certificate)
+        details = {}
+        stats = check_file(CargoProject(args.project), args.profile, args.laws, args.certificate, details=details)
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
         print(f"Certificate rejected. {exc}", file=sys.stderr)
         return 1
@@ -29,6 +30,10 @@ def main(argv=None):
         print(json.dumps(stats, indent=2))
     else:
         print("Certificate valid for the generated controller on every legal history within the u64 clock.")
+        if details:
+            scope = "exact inter-event delays" if details["exact_delays"] else "the certified delay bands"
+            print(f'  {details["states"]} controller states. {details["pairs"]} distinguishing pairs '
+                  f'require at least {details["minimum"]} states for {scope}.')
         for key, counts in stats.items():
             print(f'  {key}  {counts["states"]} states  {counts["checks"]} checks  '
                   f'{counts["overflow"]} clock overflows excluded')
