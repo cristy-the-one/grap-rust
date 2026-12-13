@@ -15,6 +15,10 @@ def digest(raw):
     return sha256(raw).hexdigest()
 
 
+def snapshot_digest(hashes):
+    return digest(b"".join(k.encode() + b"\0" + bytes.fromhex(h) for k, h in sorted(hashes.items())))
+
+
 def _facts(raw, path):
     if not hasattr(pygrap, "cargo_facts"):
         raise ValueError("rebuild pygrap from this checkout for Cargo impact analysis")
@@ -115,7 +119,7 @@ class CargoProject:
         self.root = root.resolve(strict=True)
         self.package, self.files = _snapshot(self.root)
         self.hashes = {k: digest(v) for k, v in sorted(self.files.items())}
-        self.revision = digest(b"".join(k.encode() + b"\0" + bytes.fromhex(h) for k, h in self.hashes.items()))
+        self.revision = snapshot_digest(self.hashes)
         self.functions, self.tests, self.calls = {}, {}, {}
         self.modules, self.ambiguous = {}, set()
         definitions, pending = defaultdict(list), []

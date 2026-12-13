@@ -10,6 +10,9 @@ standalone tests pass.
 knowledge graph. It measures each requirement separately using the project's
 existing Rust test harness.
 
+To guard earlier detections across revisions, including test-only changes,
+use [a saved run as the baseline](verification-regressions.md).
+
 ## Try a single function
 
 [Build the Python extension](instrumentation.md#build-the-python-extension)
@@ -70,8 +73,9 @@ A deleted fourth node must have score zero.
 `selected-profile.json` is written after a complete run with all pairs
 detected. The selection repeatedly takes the test with the most additional
 detections, treating the same edit on two requirements as separate evidence.
-It is a scoped regression set. Rerun it before relying on it, and keep the
-full suite for other behavior and new changes.
+The selector also preserves separate paths when a single requirement
+reaches a shared edit through multiple callers. Rerun the selection before
+relying on it, and keep the full suite for other behavior and new changes.
 
 ## Supply project links
 
@@ -143,6 +147,10 @@ timeout. `--json` prints the plan or report on standard output.
 | 0 | Preview created, or all tested requirement and edit pairs detected with no reported gaps. |
 | 1 | At least one pair survived or was unreached in a complete campaign. |
 | 2 | Invalid input, unresolved scope, truncated plan, failed build or incomplete execution evidence. |
+
+These are the exit codes for `--at` and `--base`. With `--baseline`, the
+[history check](verification-regressions.md#read-the-result) controls the
+exit code and the current campaign score remains in `impact_exit_code`.
 
 The result covers the selected requirements, expressions and executions.
 It cannot establish coverage of all Rust callers or prove that a requirement

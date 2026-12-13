@@ -130,6 +130,11 @@ def _pair(root, binaries, case, active, timeout, folder, shift=0):
     folder.mkdir()
     runs = [_trial(root, binaries[case["target"]], case, active, timeout, folder / str(i), shift)
             for i in (1, 2)]
+    return dict(state=pair_state(runs, active), trials=runs)
+
+
+def pair_state(runs, active):
+    """Apply the same repeatability rule during execution and saved-log review."""
     a, b = runs
     state = "incomplete"
     if a["state"] == b["state"] and a["hits"] == b["hits"] and (not active or active in a["hits"]):
@@ -138,7 +143,21 @@ def _pair(root, binaries, case, active, timeout, folder, shift=0):
         elif (active and a["state"] == "assertion"
               and all(a[k] == b[k] for k in ("line", "column", "message"))):
             state = "detected"
-    return dict(state=state, trials=runs)
+    return state
+
+
+def line_shift(plan, case):
+    return sum(e["after"].count("\n") for e in plan["edits"]
+               if e["path"] == case["path"] and e["line"] < case["line"])
+
+
+def comparisons(plan):
+    """The ordered matrix also determines the on-disk trial numbers."""
+    for edit in plan["edits"]:
+        for route in plan["routes"]:
+            if edit["function"] == route["chain"][-1]:
+                for name in route["tests"]:
+                    yield dict(edit=edit["id"], route=route["id"], requirement=route["requirement"], test=name)
 
 
 def _write(root, files):
@@ -161,7 +180,7 @@ def _run(project, plan, template, output, timeout, root, target, result):
     result["instrumented"] = {p: digest(data) for p, data in patched.items()}
     tests = plan["tests"]
     _write(root, project.files)
-    shifts = {}
+    shifts = {name: line_shift(plan, case) for name, case in tests.items()}
     for phase in ("original", "probed"):
         if phase == "probed":
             _write(root, patched)
@@ -169,28 +188,22 @@ def _run(project, plan, template, output, timeout, root, target, result):
         result["builds"][phase] = {k: digest(p.read_bytes()) for k, p in binaries.items()}
         result["lock_sha256"] = digest((root / "Cargo.lock").read_bytes())
         for i, (name, case) in enumerate(tests.items(), 1):
-            shift = sum(e["after"].count("\n") for e in plan["edits"]
-                        if e["path"] == case["path"] and e["line"] < case["line"])
-            shifts[name] = shift
-            pair = _pair(root, binaries, case, "", timeout, output / f"{phase}-{i}", shift if phase == "probed" else 0)
+            shift = shifts[name] if phase == "probed" else 0
+            pair = _pair(root, binaries, case, "", timeout, output / f"{phase}-{i}", shift)
             result[phase][name] = pair
         _verify(root, project.files if phase == "original" else {**project.files, **patched})
         if any(pair["state"] != "passed" for pair in result[phase].values()):
             raise ValueError(f"Not all {phase} tests passed twice. No mutations scored.")
 
-    for edit in plan["edits"]:
-        for route in plan["routes"]:
-            if edit["function"] != route["chain"][-1]:
-                continue
-            active = f'{edit["id"]}-{route["id"]}'
-            for name in route["tests"]:
-                record = dict(edit=edit["id"], route=route["id"], requirement=route["requirement"], test=name)
-                if active not in result["probed"][name]["trials"][0]["hits"]:
-                    record.update(state="unreached", trials=[])
-                else:
-                    folder = output / f'comparison-{len(result["comparisons"]) + 1}'
-                    record.update(_pair(root, binaries, tests[name], active, timeout, folder, shifts[name]))
-                result["comparisons"].append(record)
+    for index, record in enumerate(comparisons(plan), 1):
+        name = record["test"]
+        active = f'{record["edit"]}-{record["route"]}'
+        if active not in result["probed"][name]["trials"][0]["hits"]:
+            record.update(state="unreached", trials=[])
+        else:
+            folder = output / f"comparison-{index}"
+            record.update(_pair(root, binaries, tests[name], active, timeout, folder, shifts[name]))
+        result["comparisons"].append(record)
     _verify(root, {**project.files, **patched})
 
 
@@ -202,16 +215,21 @@ def execute(project, plan, template, output, timeout):
     except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
         result["blocked"] = str(exc)
         return result
+    result["results"], result["exit_code"] = score(plan, result["comparisons"])
+    return result
+
+
+def score(plan, records):
     groups = defaultdict(list)
-    for c in result["comparisons"]:
+    for c in records:
         groups[c["requirement"], c["edit"]].append(c)
     results = []
-    for (req, edit), records in sorted(groups.items()):
-        states = {c["state"] for c in records}
+    for (req, edit), group in sorted(groups.items()):
+        states = {c["state"] for c in group}
         state = next(s for s in ("detected", "incomplete", "survived", "unreached") if s in states)
         results.append(dict(requirement=req, edit=edit, state=state,
-                            detectors=sorted({c["test"] for c in records if c["state"] == "detected"})))
-    result["results"] = results
-    if results and not plan["gaps"] and not any(c["state"] == "incomplete" for c in result["comparisons"]):
-        result["exit_code"] = int(any(r["state"] != "detected" for r in results))
-    return result
+                            detectors=sorted({c["test"] for c in group if c["state"] == "detected"})))
+    code = 2
+    if results and not plan["gaps"] and not any(c["state"] == "incomplete" for c in records):
+        code = int(any(r["state"] != "detected" for r in results))
+    return results, code

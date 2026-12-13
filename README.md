@@ -42,6 +42,12 @@ Start at a Git change or a Rust source line. Follow callers to requirements
 and test definitions, check which paths execute, then measure which tests
 detect altered behavior. The walkthrough uses Grap's own ranking code.
 
+**Catch a weaker test on a green build** with the
+[verification regression guide](docs/verification-regressions.md). Replace a
+numerical assertion with a finiteness check. The tests pass, yet two edits
+that used to fail now pass on the fusion path. Inspect the old assertion
+alongside the two new runs, or compare saved runs without rebuilding.
+
 The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
 including ranking changes and the limits of sharded text scoring.
 

@@ -91,6 +91,22 @@ def _edits(project, key):
                    file_sha256=digest(raw[:left] + after + raw[right:]))
 
 
+def _selected_tests(project, names):
+    """Keep the opening source line of each assertion for later human review."""
+    lines, tests = {}, {}
+    for name in sorted(names):
+        case = project.tests[name]
+        path = case["path"]
+        if path not in lines:
+            lines[path] = project.files[path].decode().split("\n")
+        sites = []
+        for line in sorted({pos[0] for pos in case["assertions"]}):
+            text = lines[path][line - 1].strip()
+            sites.append(dict(line=line, text=text if len(text) <= 280 else text[:277] + "..."))
+        tests[name] = dict(case, assertion_lines=sites)
+    return tests
+
+
 def plan(project, profile, changes, graph_dir, limit):
     if limit < 1:
         raise ValueError("edit limit must be positive")
@@ -128,7 +144,7 @@ def plan(project, profile, changes, graph_dir, limit):
                 graph=dict(functions=len(project.functions), calls=len(project.calls), tests=len(project.tests),
                            requirements=len(requirements)),
                 requirements={k: requirements[k] for k in relevant},
-                tests={k: project.tests[k] for k in sorted(tests)}, available=len(edits), edits=selected)
+                tests=_selected_tests(project, tests), available=len(edits), edits=selected)
 
 
 def record_assessments(report, folder):
@@ -153,13 +169,18 @@ def record_assessments(report, folder):
 
 
 def selected_profile(report):
-    """Preserve each requirement's detections separately, including shared edits."""
-    if report["exit_code"] != 0:
+    """Keep every demonstrated route, including multiple paths for one requirement."""
+    if report["exit_code"] != 0 or report.get("impact_exit_code", 0) != 0:
         return None
     detects = {test: set() for test in report["tests"]}
-    for row in report["results"]:
-        for test in row["detectors"]:
-            detects[test].add((row["requirement"], row["edit"]))
+    if "comparisons" in report:
+        for row in report["comparisons"]:
+            if row["state"] == "detected":
+                detects[row["test"]].add((row["route"], row["edit"]))
+    else:
+        for row in report["results"]:
+            for test in row["detectors"]:
+                detects[test].add((row["requirement"], row["edit"]))
     chosen = list(greedy_cover(detects, lambda name: name))
     requirements = [dict(req, tests=[t for t in chosen if t in req["tests"]])
                     for req in report["requirements"].values()]

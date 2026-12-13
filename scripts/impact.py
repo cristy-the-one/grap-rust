@@ -14,6 +14,8 @@ import pygrap  # noqa: E402
 from grap_mcp.evidence.cargo_impact import plan, record_assessments, selected_profile  # noqa: E402
 from grap_mcp.evidence.cargo_project import CargoProject  # noqa: E402
 from grap_mcp.evidence.cargo_runner import execute  # noqa: E402
+from grap_mcp.evidence.impact_archive import read_campaign  # noqa: E402
+from grap_mcp.evidence.impact_history import compare, describe, record_history, regression_scope  # noqa: E402
 from grap_mcp.evidence.impact_review import render_impact  # noqa: E402
 
 
@@ -31,19 +33,28 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--at", action="append", metavar="PATH:LINE", help="select a function by line (repeatable)")
     mode.add_argument("--base", help="compare current library functions with this Git commit")
+    mode.add_argument("--baseline", type=Path, help="recheck the scope of a saved impact run for lost detections")
+    parser.add_argument("--baseline-sha256", help="require this SHA-256 of the baseline report.json")
     parser.add_argument("--file", action="append", default=[], help="restrict --base to a source file (repeatable)")
     parser.add_argument("--limit", type=int, default=16, help="maximum number of expression edits (default 16)")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per test execution")
     parser.add_argument("--run", action="store_true", help="run trusted Cargo code, build scripts and tests locally")
     parser.add_argument("--json", action="store_true", help="print the plan or report as JSON")
     args = parser.parse_args(argv)
-    if args.at and args.file:
+    if not args.base and args.file:
         parser.error("--file only applies to --base")
+    if args.baseline_sha256 is not None and not args.baseline:
+        parser.error("--baseline-sha256 requires --baseline")
     if args.limit < 1 or not 0 < args.timeout < float("inf"):
         parser.error("limit and timeout must be positive finite values")
     try:
         project = CargoProject(args.project)
-        changes = project.at(args.at) if args.at else project.since(args.base, args.file)
+        previous = None
+        if args.baseline:
+            previous = read_campaign(args.baseline, args.baseline_sha256)
+            changes = regression_scope(previous, project)
+        else:
+            changes = project.at(args.at) if args.at else project.since(args.base, args.file)
         args.out.mkdir(parents=True, exist_ok=False)
         report = plan(project, args.profile, changes, args.out / "graph", args.limit)
         _save(args.out / "plan.json", report)
@@ -52,6 +63,11 @@ def main(argv=None):
             report.update(execute(project, report, template, args.out, args.timeout))
             if not report.get("blocked"):
                 record_assessments(report, args.out / "graph")
+            if previous:
+                report["regression"] = compare(previous, report)
+                report["impact_exit_code"] = report["exit_code"]
+                report["exit_code"] = report["regression"]["exit_code"]
+                record_history(report, args.out / "graph")
             if selected := selected_profile(report):
                 _save(args.out / "selected-profile.json", selected)
                 report["selected"] = sorted({t for req in selected["requirements"] for t in req["tests"]})
@@ -73,6 +89,8 @@ def main(argv=None):
             print(report["blocked"])
         for row in report.get("results", []):
             print(f"{row['requirement']}   M{row['edit']}   {row['state']}   {len(row['detectors'])} detectors")
+        if "regression" in report:
+            print(*describe(report["regression"]), sep="\n")
         if report.get("selected"):
             print(f"{len(report['selected'])} tests retained in {args.out / 'selected-profile.json'}")
         print(f"Review  {args.out / 'review.html'}")
