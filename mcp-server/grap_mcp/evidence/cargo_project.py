@@ -6,6 +6,7 @@ from collections import defaultdict
 from copy import copy
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import tomllib
 
@@ -123,8 +124,16 @@ class CargoProject:
 
     def with_test_sources(self, replacements):
         """Parse a separate candidate snapshot, retaining the original build inputs."""
-        if not all(path in self.files and path.endswith(".rs") for path in replacements):
-            raise ValueError("expected an existing Rust source file")
+        existing = {path.casefold() for path in self.files}
+        for path in replacements:
+            if path in self.files and path.endswith(".rs"):
+                continue
+            if not re.fullmatch(r"tests/[a-zA-Z_][a-zA-Z0-9_]*\.rs", path):
+                raise ValueError("expected an existing Rust source or a conventional integration test")
+            target = path.casefold()
+            if target == "tests/lib.rs" or target in existing or target[:-3] + "/main.rs" in existing:
+                raise ValueError(f"integration test target already in use at {path}")
+            existing.add(target)
         candidate = copy(self)
         candidate.files = {**self.files, **replacements}
         candidate._index()

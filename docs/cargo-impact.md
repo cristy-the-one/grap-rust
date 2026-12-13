@@ -12,6 +12,7 @@ existing Rust test harness.
 
 To guard earlier detections across revisions, including test-only changes,
 use [a saved run as the baseline](verification-regressions.md).
+To test a claim that has no earlier assertion, [generate tests from executable laws](executable-laws.md).
 
 ## Try a single function
 
@@ -52,7 +53,7 @@ separate evidence through the other caller.
 ```powershell
 $base = '95a9da0'
 python scripts/impact.py . --profile $profile --base $base --file src/ranking.rs --out target/rank-history --run
-python scripts/impact.py . --profile target/rank-history/selected-profile.json --base $base --file src/ranking.rs --out target/rank-compact --run
+Start-Process target/rank-history/review.html
 ```
 
 This historical base predates Grap's shared ranking helpers. Replace it with
@@ -62,10 +63,15 @@ changes and new conventional modules. Repeat `--file` to narrow the comparison
 or omit it to consider Rust files under `src/`. Only the current source runs.
 The tool reads Git objects without modifying the index or checking out files.
 
-In the reference run four functions changed. Fourteen edits applied to 25
-requirement and edit pairs, since several functions serve more than one
-requirement. Eleven declared tests were selected. Four retained all 25
-detections on a second run. One checks a hand-calculated PageRank iteration.
+The example profile keeps the eleven tests linked before the channel-order
+fix. Against this base five functions changed. Fifteen edits applied to 27
+route and edit pairs. The eleven tests caught 25. Expect exit code 1 and
+two surviving edits in the review. Both omit the sort in `rrf_score`, once
+through each caller. The [executable laws](executable-laws.md) catch both.
+The two permanent [regression tests](../tests/ranking_order.rs) also run
+in the normal Rust suite, outside this historical comparison.
+
+One of the eleven tests checks a hand-calculated PageRank iteration.
 With three live nodes, damping 0.6, a source pointing to a relay and sink,
 and the relay pointing to the sink, the expected scores are 0.2, 0.3 and 0.5.
 A deleted fourth node must have score zero.
@@ -76,6 +82,9 @@ detections, treating the same edit on two requirements as separate evidence.
 The selector also preserves separate paths when a single requirement
 reaches a shared edit through multiple callers. Rerun the selection before
 relying on it, and keep the full suite for other behavior and new changes.
+For example, after a successful single-function run, use
+`--profile target/rank-run/selected-profile.json --at src/ranking.rs:35`
+with a new output directory.
 
 ## Supply project links
 

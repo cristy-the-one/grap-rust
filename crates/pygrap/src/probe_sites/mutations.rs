@@ -82,6 +82,14 @@ impl<'ast> Visit<'ast> for Candidates {
         let field = self_field(&call.receiver);
         let local = matches!(&*call.receiver, Expr::Path(p) if p.path.get_ident().is_some());
         if (field || local) && call.attrs.is_empty() && call.turbofish.is_none() {
+            if self.extended && call.method == "sort_unstable_by" && call.args.len() == 1 {
+                self.edits.push(Edit {
+                    operator: "skip_sort",
+                    token: call.span(),
+                    replacement: "()",
+                    expression: call.span(),
+                });
+            }
             let alternative = match (call.method.to_string().as_str(), call.args.len()) {
                 ("is_some", 0) if field => Some(("invert_guard", "is_none")),
                 ("is_none", 0) if field => Some(("invert_guard", "is_some")),

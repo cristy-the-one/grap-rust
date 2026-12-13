@@ -1,0 +1,173 @@
+"""Measure executable laws on the original program and optionally on isolated edits."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+import json
+import re
+
+import pygrap
+
+from .cargo_impact import ImpactGraph, load_links
+from .cargo_laws import SOURCE, TARGET, compile_laws
+from .cargo_project import digest
+from .cargo_runner import run_original
+from .impact_archive import read_campaign
+from .impact_campaign import campaign, save
+
+
+def _outcome(law, pair):
+    if not pair:
+        return "incomplete"
+    trials = pair["trials"]
+    law["logs"] = [t["log"] for t in trials if "log" in t]
+    if pair["state"] == "passed":
+        return "passed"
+    if len(trials) != 2 or not all(t["state"] == "assertion" and not t["hits"] for t in trials):
+        return "incomplete"
+    first, second = trials
+    if any(first[k] != second[k] for k in ("line", "column", "message")):
+        return "incomplete"
+    # The runner caps the diagnostic at 300 characters. A matching prefix
+    # alone cannot establish that two observations agree.
+    if len(first["message"]) >= 300:
+        return "incomplete"
+    marker = re.fullmatch(r"case ([1-9][0-9]*): (.+)", first["message"])
+    if not marker or int(marker[1]) > len(law["cases"]):
+        return "incomplete"
+    number = int(marker[1])
+    law["witness"] = dict(number=number, inputs=law["cases"][number - 1], line=first["line"],
+                          column=first["column"], observed=marker[2])
+    return "counterexample"
+
+
+def _measure(report, generated):
+    """Keep distinct callers separate. An empty set of earlier tests is not a measured miss."""
+    groups = defaultdict(list)
+    for row in report["comparisons"]:
+        groups[row["route"], row["edit"]].append(row)
+    for (route, edit), rows in sorted(groups.items()):
+        prior = [r for r in rows if r["test"] not in generated]
+        existing = [r["test"] for r in prior if r["state"] == "detected"]
+        detected = [r for r in rows if r["test"] in generated and r["state"] == "detected"]
+        if not detected:
+            state = "existing" if existing else "missed"
+        else:
+            state = "shared" if existing else ("additional" if prior else "first")
+        mutation = report["edits"][edit - 1]
+        yield dict(requirement=rows[0]["requirement"], route=route, chain=report["routes"][route - 1]["chain"],
+                   edit=edit, before=mutation["before"], after=mutation["after"], state=state,
+                   earlier_tests=len(prior), earlier_detectors=existing,
+                   detections=[dict(law=generated[r["test"]], assessment=r["node"],
+                                    logs=[t["log"] for t in r["trials"]]) for r in detected])
+
+
+def _record(result, nodes, folder):
+    graph = pygrap.IndexedKnowledgeGraph(str(folder))
+    for key, law in result["laws"].items():
+        node = law["node"] = graph.add_node(key, "VerificationLaw")
+        graph.add_edge(nodes["requirements"][law["requirement"]], node, 1.0,
+                       {"role": "law", "state": law["state"], "kind": law["kind"]})
+        graph.add_edge(node, nodes["tests"][law["test"]], 1.0, {"role": "generated"})
+        if example := law.get("witness"):
+            witness = graph.add_node(json.dumps(example["inputs"], sort_keys=True), "Counterexample")
+            graph.add_edge(node, witness, 1.0, {"role": "violated_by", "observation": example["observed"],
+                                              "line": example["line"]})
+    for row in result["measurements"]:
+        for detection in row["detections"]:
+            node = result["laws"][detection["law"]]["node"]
+            graph.add_edge(node, detection["assessment"], 1.0, {"role": "detects", "coverage": row["state"]})
+    graph.save()
+
+
+def _status(result, report, generated, checks):
+    states = set()
+    for law in result["laws"].values():
+        law["state"] = _outcome(law, report["original"].get(law["test"]))
+        states.add(law["state"])
+    prior = sorted(set(checks) - generated.keys())
+    result["existing"] = {name: report["original"].get(name, {}).get("state", "unmeasured") for name in prior}
+    issues = list(report.get("gaps", []))
+    if report.get("blocked") and report.get("failed_phase") != "original":
+        issues.append(report["blocked"])
+    if "incomplete" in states:
+        issues.append("A generated test did not produce two matching observations.")
+    for name, status in result["existing"].items():
+        if status != "passed":
+            issues.append(f"Existing test {name} did not pass twice on the original build.")
+    if issues:
+        result["issues"] = issues
+        return "incomplete", 2
+    if "counterexample" in states:
+        return "counterexample", 1
+    if report.get("exit_code") == 2:
+        result["issues"] = ["Incomplete mutation evidence."]
+        return "incomplete", 2
+    if any(row["state"] == "missed" for row in result["measurements"]):
+        return "gaps", 1
+    return "passed", 0
+
+
+def challenge(project, profile, rules, folder, *, run=False, mutate=(), template=None, limit=16, timeout=10):
+    """Build a test-only candidate and keep its observations separate from injected edits."""
+    links, profile_ref = load_links(project, profile)
+    laws, law_ref, rust = compile_laws(project, links, rules)
+    generated = {law["test"]: key for key, law in laws.items()}
+    if SOURCE in project.files and project.files[SOURCE].replace(b"\r\n", b"\n") != rust:
+        raise ValueError(f"{SOURCE} already exists with different contents")
+    if any(name.startswith(TARGET + "::") and name not in generated for name in project.tests):
+        raise ValueError(f"test target {TARGET} is already in use")
+    candidate = project if SOURCE in project.files else project.with_test_sources({SOURCE: rust})
+    if not generated.keys() <= candidate.tests.keys():
+        raise ValueError("the generated test names did not resolve")
+    mutate = sorted(set(mutate))
+    for function in mutate:
+        if function not in project.functions:
+            raise ValueError(f"unknown or ambiguous mutation function {function}")
+    if mutate and run and not template:
+        raise ValueError("mutation execution requires the local probe template")
+    for law in laws.values():
+        tests = links[law["requirement"]]["tests"]
+        if law["test"] not in tests:
+            tests.append(law["test"])
+        law["state"] = "planned"
+    requirements = sorted({law["requirement"] for law in laws.values()})
+    active = {key: links[key] for key in requirements}
+    checks = sorted({t for req in active.values() for t in req["tests"]})
+    result = dict(version=1, project=project.package, revision=project.revision, candidate_revision=candidate.revision,
+                  profile=profile_ref, rules=law_ref, source=SOURCE, source_sha256=digest(candidate.files[SOURCE]),
+                  laws=laws, claims={k: v["claim"] for k, v in active.items()}, measurements=[],
+                  state="preview", exit_code=0)
+
+    folder.mkdir(parents=True, exist_ok=False)
+    (folder / "tests").mkdir()
+    (folder / SOURCE).write_bytes(candidate.files[SOURCE])
+    full = dict(version=1, project=project.package, requirements=list(links.values()))
+    save(folder / "profile.json", full)
+    evidence = folder / "evidence"
+    if mutate:
+        scoped = folder / "profile.json"
+        if len(active) != len(links):
+            scoped = folder / "measured-profile.json"
+            save(scoped, dict(full, requirements=list(active.values())))
+        changes = dict(functions=dict.fromkeys(mutate, "selected"), gaps=[],
+                       control_requirements=requirements, locations=mutate)
+        report = campaign(candidate, scoped, changes, evidence, limit=limit, timeout=timeout,
+                          template=template if run else None, select=False)
+        nodes = report["nodes"]
+        result["impact"] = "evidence/review.html"
+        if run and report["exit_code"] != 2:
+            report = read_campaign(evidence)
+            result["measurements"] = list(_measure(report, generated))
+    else:
+        evidence.mkdir()
+        graph = ImpactGraph(candidate, active, evidence / "graph")
+        nodes = dict(requirements=graph.reqs, tests={name: graph.tests[name] for name in checks})
+        if run:
+            report = run_original(candidate, {name: candidate.tests[name] for name in checks}, evidence, timeout)
+            save(evidence / "report.json", dict(report, revision=candidate.revision, nodes=nodes))
+    if run:
+        result["evidence_sha256"] = digest((evidence / "report.json").read_bytes())
+        result["state"], result["exit_code"] = _status(result, report, generated, checks)
+    _record(result, nodes, evidence / "graph")
+    return result

@@ -53,6 +53,12 @@ Grap builds a focused Rust test from the earlier fixture and checks it
 against the current implementation and the escaped edits. A repeated failure
 on the original build gets a separate report for investigation.
 
+**Challenge a requirement with no earlier test** using [executable laws](docs/executable-laws.md).
+Grap derives expected scores from fractions and checks how results change
+when the inputs are rearranged. The first run exposed a real search error.
+Three tied candidates could return the wrong winner on a one-result page.
+The same workflow checks integer limits on a Rust library with an empty test list.
+
 The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
 including ranking changes and the limits of sharded text scoring.
 

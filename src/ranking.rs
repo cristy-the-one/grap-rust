@@ -35,6 +35,13 @@ pub(crate) fn rrf_term(weight: f64, k: f64, rank: u32) -> f64 {
     weight / (k + f64::from(rank))
 }
 
+pub(crate) fn rrf_score(terms: &mut [f64]) -> f64 {
+    // Floating-point addition depends on iteration order. Equal multisets of
+    // contributions must tie before ordering by node ID or truncating a page.
+    terms.sort_unstable_by(f64::total_cmp);
+    terms.iter().sum()
+}
+
 /// Weighted Reciprocal Rank Fusion.
 ///
 /// Each channel contributes `weight / (k + rank)` (1-based rank) to each node
@@ -51,25 +58,36 @@ pub(crate) fn rrf_term(weight: f64, k: f64, rank: u32) -> f64 {
 /// # Returns
 /// A `Vec<FusedNode>` sorted descending by fused score.
 pub fn rrf_fuse(channels: &[RankedChannel], k: f64) -> Vec<FusedNode> {
-    let mut accum: HashMap<NodeId, FusedNode> = HashMap::new();
-    for ch in channels {
+    let mut accum: HashMap<NodeId, Vec<(usize, u32)>> = HashMap::new();
+    for (index, ch) in channels.iter().enumerate() {
         let mut seen = HashSet::with_capacity(ch.ranked.len());
         for &nid in &ch.ranked {
             if !seen.insert(nid) {
                 continue;
             }
-            let rank1 = seen.len() as u32;
-            let contribution = rrf_term(ch.weight, k, rank1);
-            let entry = accum.entry(nid).or_insert_with(|| FusedNode {
-                node: nid,
-                score: 0.0,
-                ranks: Vec::new(),
-            });
-            entry.score += contribution;
-            entry.ranks.push((ch.name, rank1));
+            accum
+                .entry(nid)
+                .or_default()
+                .push((index, seen.len() as u32));
         }
     }
-    let mut out: Vec<FusedNode> = accum.into_values().collect();
+    // Keep diagnostics in input order. Reuse one buffer for the numeric terms.
+    let mut terms = Vec::new();
+    let mut out = Vec::with_capacity(accum.len());
+    for (node, positions) in accum {
+        terms.clear();
+        let mut ranks = Vec::with_capacity(positions.len());
+        for (index, rank) in positions {
+            let ch = &channels[index];
+            terms.push(rrf_term(ch.weight, k, rank));
+            ranks.push((ch.name, rank));
+        }
+        out.push(FusedNode {
+            node,
+            score: rrf_score(&mut terms),
+            ranks,
+        });
+    }
     out.sort_by(|a, b| {
         b.score
             .partial_cmp(&a.score)

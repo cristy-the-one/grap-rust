@@ -173,6 +173,31 @@ def _verify(root, files):
             raise ValueError(f"build input changed during campaign at {path}")
 
 
+def _controls(project, root, target, tests, output, timeout, result, phase, shifts):
+    binaries = _build(project, root, target, tests)
+    result["builds"][phase] = {k: digest(p.read_bytes()) for k, p in binaries.items()}
+    lock = digest((root / "Cargo.lock").read_bytes())
+    if result.setdefault("lock_sha256", lock) != lock:
+        raise ValueError("Cargo.lock changed between control builds")
+    for i, (name, case) in enumerate(tests.items(), 1):
+        result[phase][name] = _pair(root, binaries, case, "", timeout, output / f"{phase}-{i}", shifts.get(name, 0))
+    return binaries
+
+
+def run_original(project, tests, output, timeout):
+    """Run the same two independent controls even for functions with no mutation sites."""
+    result = dict(builds={}, original={})
+    try:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "app"
+            _write(root, project.files)
+            _controls(project, root, Path(tmp) / "build", tests, output, timeout, result, "original", {})
+            _verify(root, project.files)
+    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        result["blocked"] = str(exc)
+    return result
+
+
 def _run(project, plan, template, output, timeout, root, target, result):
     if not plan["tests"] or not plan["edits"]:
         raise ValueError("no testable function edits selected")
@@ -184,15 +209,11 @@ def _run(project, plan, template, output, timeout, root, target, result):
     for phase in ("original", "probed"):
         if phase == "probed":
             _write(root, patched)
-        binaries = _build(project, root, target, tests)
-        result["builds"][phase] = {k: digest(p.read_bytes()) for k, p in binaries.items()}
-        result["lock_sha256"] = digest((root / "Cargo.lock").read_bytes())
-        for i, (name, case) in enumerate(tests.items(), 1):
-            shift = shifts[name] if phase == "probed" else 0
-            pair = _pair(root, binaries, case, "", timeout, output / f"{phase}-{i}", shift)
-            result[phase][name] = pair
+        binaries = _controls(project, root, target, tests, output, timeout, result, phase,
+                             shifts if phase == "probed" else {})
         _verify(root, project.files if phase == "original" else {**project.files, **patched})
         if any(pair["state"] != "passed" for pair in result[phase].values()):
+            result["failed_phase"] = phase
             raise ValueError(f"Not all {phase} tests passed twice. No mutations scored.")
 
     for index, record in enumerate(comparisons(plan), 1):

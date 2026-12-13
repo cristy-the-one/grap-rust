@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Generate independent Rust tests from declared laws. Optionally run and measure them."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "mcp-server"))
+
+import pygrap  # noqa: E402
+from grap_mcp.evidence.cargo_project import CargoProject  # noqa: E402
+from grap_mcp.evidence.challenge import challenge  # noqa: E402
+from grap_mcp.evidence.challenge_review import render_challenge  # noqa: E402
+from grap_mcp.evidence.impact_campaign import save  # noqa: E402
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", type=Path, help="Cargo library checkout")
+    parser.add_argument("--profile", required=True, type=Path, help="function and test links by requirement")
+    parser.add_argument("--laws", required=True, type=Path, help="typed laws and finite input domains")
+    parser.add_argument("--out", required=True, type=Path, help="new directory for generated tests and evidence")
+    parser.add_argument("--run", action="store_true", help="build and run trusted Rust code in a temporary copy")
+    parser.add_argument("--mutate", action="append", default=[], metavar="FUNCTION",
+                        help="also measure detections on edits in src/file.rs::function (repeatable)")
+    parser.add_argument("--limit", type=int, default=16, help="maximum number of edits")
+    parser.add_argument("--timeout", type=float, default=10, help="seconds per test execution")
+    parser.add_argument("--json", action="store_true", help="print the complete challenge report")
+    args = parser.parse_args(argv)
+    if not 0 < args.timeout < float("inf") or args.limit < 1:
+        parser.error("timeout and edit limit must be positive and finite")
+    try:
+        template = None
+        if args.run and args.mutate:
+            template = (HERE / "templates" / "impact_runtime.rs").read_text("utf-8")
+        result = challenge(CargoProject(args.project), args.profile, args.laws, args.out, run=args.run,
+                           mutate=args.mutate, template=template, limit=args.limit, timeout=args.timeout)
+        save(args.out / "challenge.json", result)
+        with (args.out / "review.html").open("x", encoding="utf-8", newline="") as file:
+            file.write(render_challenge(result))
+    except (OSError, ValueError, ImportError, TypeError, KeyError, subprocess.TimeoutExpired, pygrap.GraphError) as exc:
+        parser.error(str(exc))
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(result["state"].upper(), result["project"])
+        for key, law in result["laws"].items():
+            print(f'  {key}  {len(law["cases"])} planned cases  {law["state"]}')
+            if example := law.get("witness"):
+                print(f'    Case {example["number"]}  {example["inputs"]}')
+                print(f'    {example["observed"]}')
+        if rows := result["measurements"]:
+            for name in ("first", "additional", "shared", "existing", "missed"):
+                print(f'  {name}  {sum(r["state"] == name for r in rows)}')
+        for issue in result.get("issues", []):
+            print(f'  {issue}')
+        print(f'Review  {args.out / "review.html"}')
+    return result["exit_code"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

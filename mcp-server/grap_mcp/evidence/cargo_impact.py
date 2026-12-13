@@ -135,7 +135,11 @@ def plan(project, profile, changes, graph_dir, limit):
     if len(edits) > limit:
         gaps.append(f"Only {limit} of {len(edits)} edits selected")
     selected = [dict(edit, id=i) for i, edit in enumerate(edits[:limit], 1)]
-    relevant = sorted({r["requirement"] for r in routes})
+    # A law suite can also have controls outside the requested mutation paths.
+    controls = set(changes.get("control_requirements", []))
+    for key in controls:
+        tests.update(requirements[key]["tests"])
+    relevant = sorted({r["requirement"] for r in routes} | controls)
     nodes = dict(functions={key: graph.functions[key] for key in changes["functions"]},
                  requirements={key: graph.reqs[key] for key in relevant},
                  tests={key: graph.tests[key] for key in sorted(tests)})

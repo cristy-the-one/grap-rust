@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "project": "grap",
+  "laws": [
+    {
+      "id": "balanced_channels",
+      "requirement": "RRF-FUSION",
+      "kind": "rrf_permutation",
+      "widths": [2, 3, 4, 5],
+      "smoothing": [1, 2, 3, 5, 60]
+    },
+    {
+      "id": "weighted_duplicates",
+      "requirement": "RRF-FUSION",
+      "kind": "rrf_contributions",
+      "weights": [[1, 1], [1, 3], [3, 2]],
+      "smoothing": [1, 2, 3, 60]
+    },
+    {
+      "id": "balanced_page",
+      "requirement": "RRF-RETRIEVAL",
+      "kind": "rrf_page",
+      "smoothing": [1, 3, 4, 13, 60]
+    },
+    {
+      "id": "live_probability",
+      "requirement": "GRAPH-CENTRALITY",
+      "kind": "pagerank_distribution",
+      "live_nodes": [3, 4, 5],
+      "damping_percent": [0, 60, 85, 100],
+      "iterations": [0, 1, 2, 5]
+    }
+  ]
+}

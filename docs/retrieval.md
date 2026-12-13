@@ -124,6 +124,10 @@ from missing results. The session journal records node accesses for integer ids.
    scanned or the size of the pending queue.
 4. **Rank once.** Linear fusion uses weighted raw scores. Reciprocal rank fusion
    (RRF) sums `weight / (k + rank)` over positive scores with one-based ranks.
+   Grap adds the contributions in numerical order. Nodes with identical sets
+   of contributions, including repeated values, tie even if the channels put
+   those terms in different orders. [The regression example](executable-laws.md)
+   shows how this can change the first result.
    The default hybrid weights are 0.4 text, 0.4 vector, 0.2 graph and 0 centrality.
    Optional PageRank uses all live edges, including crossings, in their stored
    direction. A linked node never inherits a seed's BM25 score. An embedded

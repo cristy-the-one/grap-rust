@@ -1,7 +1,7 @@
 //! Rank distinct routes in one id space. Only winners need allocated explanations.
 use super::{Partition, RetrievalQuery, Seed};
 use crate::index::cosine_similarity;
-use crate::ranking::{pagerank_from_edges, rrf_term};
+use crate::ranking::{pagerank_from_edges, rrf_score, rrf_term};
 use crate::traversal::Route;
 use crate::{FusionMode, GlobalNodeId, NodeId};
 use std::collections::HashMap;
@@ -79,7 +79,7 @@ pub(super) fn rank(
             // Every row is already unique. Reuse an index buffer for all
             // channels and gather scores directly into the original rows.
             let mut order = Vec::with_capacity(rows.len());
-            let mut channel = |index: usize, weight: f64, score: fn(&Candidate) -> f64| {
+            let mut channel = |index: usize, score: fn(&Candidate) -> f64| {
                 order.clear();
                 order.extend((0..rows.len()).filter(|&i| score(&rows[i]) > 0.0));
                 order.sort_unstable_by(|&a, &b| {
@@ -88,16 +88,24 @@ pub(super) fn rank(
                         .then_with(|| rows[a].route.node.cmp(&rows[b].route.node))
                 });
                 for (i, &pos) in order.iter().enumerate() {
-                    let rank = (i + 1) as u32;
-                    rows[pos].ranks[index] = rank;
-                    rows[pos].fused += rrf_term(weight, k, rank);
+                    rows[pos].ranks[index] = (i + 1) as u32;
                 }
             };
-            channel(0, w.text, |r| r.text);
-            channel(1, w.vector, |r| r.vector);
-            channel(2, w.graph, |r| r.route.strength);
+            channel(0, |r| r.text);
+            channel(1, |r| r.vector);
+            channel(2, |r| r.route.strength);
             if centrality.is_some() {
-                channel(3, w.centrality, |r| r.centrality);
+                channel(3, |r| r.centrality);
+            }
+            let weights = [w.text, w.vector, w.graph, w.centrality];
+            for row in &mut rows {
+                let mut terms = [0.0; CHANNELS.len()];
+                for (i, rank) in row.ranks.into_iter().enumerate() {
+                    if rank != 0 {
+                        terms[i] = rrf_term(weights[i], k, rank);
+                    }
+                }
+                row.fused = rrf_score(&mut terms);
             }
         }
     }
