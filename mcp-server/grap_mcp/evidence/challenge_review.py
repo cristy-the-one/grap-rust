@@ -23,6 +23,10 @@ section p{margin:4px 0 10px}section article{padding:2px 14px;margin-bottom:8px}
 .timeline th{background:#e8f1f5;color:#244a5e;font-size:13px}
 .timeline .policies td:not(:first-child){white-space:normal;min-width:190px;vertical-align:top}
 .timeline .policies td:first-child{width:9%}
+.responses td:nth-child(4),.responses th:nth-child(4){background:#e8f1f5;color:#244a5e}
+.responses td:first-child{font-weight:650;color:#9c4a0b}
+.responses td:nth-child(n+3),.responses th:nth-child(n+3){text-align:center}
+.responses .different{background:#f1edfc;color:#543986;font-weight:650}
 .mismatch{background:#fff1df;color:#8f390a;font-weight:650}
 .fits{background:#dff5ee;color:#125948;font-weight:650}
 .history{padding:14px 18px}.history p:last-child{margin-bottom:0}

@@ -96,7 +96,7 @@ def _probes(law, steps, splits, layout, known):
 
 
 def _body(driver, steps, probe):
-    """Assert only the legal prefix. The final output has no oracle."""
+    """Check the supplied prefix. The final output has no oracle."""
     method = driver["method"]
     lines = [f'    let mut device = {driver["receiver"]}::default();']
     for row in steps:
@@ -119,7 +119,9 @@ def _observation(raw, probe):
 
 def _response(probe, rank, pair, folder, evidence):
     logs = [(folder / t["log"]).relative_to(evidence).as_posix() for t in pair["trials"]]
-    result = dict(rank=rank, logs=logs)
+    result = dict(logs=logs)
+    if rank is not None:
+        result["rank"] = rank
     if pair["state"] != "passed":
         return dict(result, reason="Probe or prefix did not pass twice.")
     a, b = [_observation((evidence / log).read_bytes(), probe) for log in logs]
@@ -150,12 +152,15 @@ def _select(probes, ranks):
     return selected, [list(pair) for pair in sorted(unresolved)]
 
 
-def _option(law, steps, probe, expected):
+def answer_law(law, steps, probe, expected, names):
     """A separate, single-history hypothesis. Never widen the original transition table."""
     rows = steps[:probe["prefix"]] + [dict(probe, expect=expected)]
     transitions = [{"from": f"s{i}", "to": f"s{i+1}", "event": row["event"],
                     "after_us": row["after_us"], "expect": row["expect"]} for i, row in enumerate(rows)]
-    return dict(id=f'question_{probe["number"]}', kind="state_machine", requirement=law["requirement"],
+    key = f'question_{probe["number"]}'
+    while key in names:
+        key += "_"
+    return dict(id=key, kind="state_machine", requirement=law["requirement"],
                 driver="library", depth=len(rows), initial="s0", terminal=[f"s{len(rows)}"],
                 observations=law["model"].get("observations", {}), transitions=transitions)
 
@@ -178,9 +183,7 @@ def alternatives(suite, project, law, steps, probe, folder, prompt):
     dest.mkdir()
     for group in groups:
         value = group["value"]
-        option = _option(law, steps, probe, value)
-        while option["id"] in names:
-            option["id"] += "_"
+        option = answer_law(law, steps, probe, value, names)
         compile_machine(project, [law["function"]], option)
         path = dest / f"if-{value}.json"
         rules = [*definitions, option] if combined else [option]
@@ -220,6 +223,26 @@ def observe_candidates(suite, project, law, path, steps, plans, folder, data, bu
         for probe in data["probes"]:
             response = _response(probe, plan["rank"], pairs[probe["test"]], output, suite.evidence)
             probe["responses"].append(response)
+
+
+def observe_original(suite, project, folder, trial):
+    """Compare the original build separately, without treating it as a certified design."""
+    run = trial["original"] = dict(state="incomplete")
+    try:
+        source = (suite.evidence / trial["source"]).read_bytes()
+        if digest(source) != trial["source_sha256"]:
+            raise ValueError("the observation test changed before the original build")
+        base = project.with_test_sources({_SOURCE: source})
+        probes = trial["probes"]
+        pairs = suite.run(base, [p["test"] for p in probes], folder, run, observe=True)
+        rows = run["responses"] = [_response(p, None, pairs[p["test"]], folder, suite.evidence) for p in probes]
+        if any("actual" not in row for row in rows):
+            raise ValueError("the original build did not reproduce every prefix and observation twice")
+        values = [row["actual"] for row in rows]
+        run.update(state="measured", values=values,
+                   matches=[rank for a in trial["answers"] if a["values"] == values for rank in a["ranks"]])
+    except (ValueError, OSError) as exc:
+        run["reason"] = str(exc)
 
 
 def _execute(suite, project, law, layout, steps, plans, folder, data):

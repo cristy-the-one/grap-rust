@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from . import state_certificate, state_inference, state_proof, state_rust
+from . import adequacy, state_certificate, state_inference, state_proof, state_rust
 from .cargo_laws import SOURCE, TARGET, compile_laws, rust_source, write_suite
 from .cargo_project import digest, source_patch
 from .diagnosis import CheckedSuite
@@ -138,7 +138,8 @@ def _compare(suite, project, laws, data, layout, plans, folder):
         trial["reason"] = str(exc)
 
 
-def synthesize(project, links, rules, result, checks, evidence, timeout, lock, limit, compare, *, proof_limit=None):
+def synthesize(project, links, rules, result, checks, evidence, timeout, lock, limit, compare, *,
+               proof_limit=None, adequacy_depth=None):
     """Infer once per method across all its library laws. Never adopt an exploratory answer."""
     groups = defaultdict(list)
     for key, law in result["laws"].items():
@@ -174,6 +175,9 @@ def synthesize(project, links, rules, result, checks, evidence, timeout, lock, l
             data.update(path=path, original_sha256=project.hashes[path], fields=layout["fields"],
                         histories=sum(len(law["cases"]) for law in laws))
             data.update(state_inference.infer(laws, limit))
+            if adequacy_depth is not None:
+                status = "planned" if result["state"] == "preview" and data["candidates"] else "insufficient"
+                data["adequacy"] = dict(state=status, depth=adequacy_depth)
             if not data["candidates"] or result["state"] == "preview":
                 continue
             folder = evidence / "synthesis" / keys[0]
@@ -184,6 +188,8 @@ def synthesize(project, links, rules, result, checks, evidence, timeout, lock, l
             data.update(verified=len(verified), state="verified" if verified else state)
             if compare and len(verified) > 1:
                 _compare(suite, project, laws, data, layout, verified, folder / "comparison")
+            if adequacy_depth is not None:
+                adequacy.assess(suite, project, result, data, layout, verified, folder / "adequacy")
         except ValueError as exc:
             data.update(state="incomplete", reason=str(exc))
 
@@ -220,6 +226,7 @@ def record_synthesis(graph, result, tests):
                                                       source_sha256=plan["source_sha256"],
                                                       test_sha256=case["test_sha256"],
                                                       log=case["logs"][0], repeat=case["logs"][1]))
+        adequacy.record(graph, result, data)
         comparison = data.get("comparison", {})
         if comparison.get("state") == "distinguished":
             probe = comparison["probes"][0]

@@ -82,6 +82,9 @@ after startup or a disarm, so its early sample has age 11 µs at most.
 The [original table](../examples/restart-timer/rules.json) asks for quiet
 at **99** µs after arming. This is a different obligation.
 
+To discover this boundary using the sparse model alone, compare certified
+designs with [specification adequacy](specification-adequacy.md).
+
 Try the sparse patch on a temporary copy and run the original table.
 
 ```powershell

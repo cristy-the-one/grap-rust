@@ -1,0 +1,197 @@
+"""Find a minimum set of first disagreements between certified timed controllers."""
+
+from __future__ import annotations
+
+from collections import defaultdict, deque
+from functools import lru_cache
+from itertools import combinations
+
+from .state_inference import _INITIAL, _advance, _read
+from .state_machine import _MAX_US
+
+
+MAX_CELLS = 50000
+
+
+def _bound(zone, i, j, limit):
+    """Intersect a closed difference-bound matrix with t[i] - t[j] <= limit.
+
+    Any newly shortest path uses this edge once, unless it creates a negative
+    cycle. All clocks are bounded, so no infinity sentinel or rounding is needed.
+    """
+    if zone[i][j] <= limit:
+        return zone
+    if zone[j][i] + limit < 0:
+        return None
+    return tuple(tuple(min(old, row[i] + limit + tail) for old, tail in zip(row, zone[j]))
+                 for row in zone)
+
+
+def _outputs(plans, states, event, i, zone, values=()):
+    """Split all clocks, including earlier pulses, only at observable cutoffs."""
+    k = len(values)
+    if k == len(plans):
+        yield values, zone
+        return
+    plan, state = plans[k], states[k]
+    rule = plan["outputs"][event]
+    if rule["kind"] != "threshold" or state is None:
+        value = _read(plan, state, event, i)
+        yield from _outputs(plans, states, event, i, zone, (*values, value))
+        return
+    # A live timestamp register contains a clock index, including zero on clear.
+    for a, b, limit, key in ((i, state, rule["cutoff"] - 1, "low"),
+                             (state, i, -rule["cutoff"], "high")):
+        subset = _bound(zone, a, b, limit)
+        if subset is not None:
+            yield from _outputs(plans, states, event, i, subset, (*values, rule[key]))
+
+
+def _successors(plans, states, event, now):
+    return tuple(_advance(_INITIAL[p["family"]], s, p["actions"][event], now)
+                 for p, s in zip(plans, states))
+
+
+def _language(laws):
+    """Keep distinct automata separate even when their state names coincide."""
+    edges, delays = defaultdict(dict), defaultdict(set)
+    initial = []
+    for n, law in enumerate(laws):
+        model = law["model"]
+        initial.append((n, model["initial"]))
+        for row in model["transitions"]:
+            event, delay = row["event"], row.get("after_us", 0)
+            edges[(n, row["from"]), event][delay] = (n, row["to"])
+            delays[event].add(delay)
+    return initial, edges, {e: sorted(ds) for e, ds in delays.items()}
+
+
+def _witness(language, word, zone):
+    """Prefer a declared prefix where feasible. This changes presentation only."""
+    active, edges, nominal = language
+    steps, gap = [], None
+    for i, event in enumerate(word, 1):
+        choices = [edges.get((state, event), {}) for state in active]
+        listed = sorted({d for table in choices for d in table})
+        # The previous clocks are fixed. The projection for this delay is
+        # an interval and every point in it admits a completion of the word.
+        lo, hi = -zone[i - 1][i], zone[i][i - 1]
+        delay = lo
+        if i < len(word):
+            delay = next((d for ds in (listed, nominal[event]) for d in ds if lo <= d <= hi), lo)
+            zone = _bound(_bound(zone, i, i - 1, delay), i - 1, i, -delay)
+        active = [table[delay] for table in choices if delay in table]
+        if not active and gap is None:
+            gap = dict(step=i, event=event, after_us=delay, declared_us=listed,
+                       kind="timing" if listed else "event")
+        now = (steps[-1]["us"] if steps else 0) + delay
+        steps.append(dict(event=event, after_us=delay, us=now))
+    if gap is None:
+        raise ValueError("certified controllers disagree on a declared path")
+    return steps, gap
+
+
+def _probe(plans, steps, values, gap):
+    """Replay concrete clocks and bound the final delay with this prefix fixed."""
+    states = tuple(_INITIAL[p["family"]] for p in plans)
+    for row in steps[:-1]:
+        event, now = row["event"], row["us"]
+        actual = {_read(p, s, event, now) for p, s in zip(plans, states)}
+        if len(actual) != 1:
+            raise ValueError("question contains an earlier disagreement")
+        row["expect"] = actual.pop()
+        states = _successors(plans, states, event, now)
+    row = steps[-1]
+    event, now = row["event"], row["us"]
+    if tuple(_read(p, s, event, now) for p, s in zip(plans, states)) != values:
+        raise ValueError("concrete replay disagreed with the symbolic search")
+    delay = row["after_us"]
+    previous = now - delay
+    lo, hi = 0, _MAX_US - previous
+    for plan, state in zip(plans, states):
+        rule = plan["outputs"][event]
+        if state is not None and rule["kind"] == "threshold" and rule["low"] != rule["high"]:
+            boundary = rule["cutoff"] - (previous - state)
+            if delay >= boundary:
+                lo = max(lo, boundary)
+            else:
+                hi = min(hi, boundary - 1)
+    return dict(**row, history=steps[:-1], prefix=len(steps) - 1, predicted=list(values),
+                gap=gap, interval_us=[lo, hi])
+
+
+def _minimum(masks, goal):
+    """Exact set cover with deterministic tie breaks, over at most eight designs.
+
+    Remaining pairs are equivalence classes of identical answers so far. Every
+    solution must split the pivot pair. Memoize the resulting refinements.
+    """
+    choices = {bit: tuple(i for i, mask in enumerate(masks) if mask & bit)
+               for bit in (1 << k for k in range(goal.bit_length())) if goal & bit}
+    order = sorted(choices, key=lambda bit: len(choices[bit]))
+
+    @lru_cache(None)
+    def visit(remaining):
+        if not remaining:
+            return ()
+        pivot = next(bit for bit in order if remaining & bit)
+        return min((tuple(sorted((i, *visit(remaining & ~masks[i])))) for i in choices[pivot]),
+                   key=lambda a: (len(a), a))
+
+    return visit(goal)
+
+
+def search(laws, plans, depth, *, budget=MAX_CELLS):
+    """Cover all distinguishable pairs up to depth with common-prefix questions."""
+    ranks = [p["rank"] for p in plans]
+    pairs = list(combinations(range(len(plans)), 2))
+    report = dict(depth=depth, ranks=ranks, pairs=len(pairs), cells=0, budget=budget, probes=[])
+    if len(plans) < 2:
+        return dict(report, state="insufficient", reason="At least two certified controllers are needed.")
+    language = _language(laws)
+    events = sorted(language[2])
+    # t[0] = 0 and 0 <= t[1] <= ... <= t[depth] <= u64::MAX, ties included.
+    zone = tuple(tuple(0 if i <= j else _MAX_US for j in range(depth + 1)) for i in range(depth + 1))
+    initial = tuple(_INITIAL[p["family"]] for p in plans)
+    todo = deque([((), initial, zone)])
+    best, goal = {}, 0
+    while todo:
+        prefix, states, zone = todo.popleft()
+        i = len(prefix) + 1
+        for event in events:
+            word = (*prefix, event)
+            for values, subset in _outputs(plans, states, event, i, zone):
+                if report["cells"] >= budget:
+                    return dict(report, state="incomplete", reason="Symbolic search budget exhausted.")
+                report["cells"] += 1
+                if len(set(values)) == 1:
+                    if i < depth:
+                        todo.append((word, _successors(plans, states, event, i), subset))
+                    continue
+                mask = sum(1 << k for k, (a, b) in enumerate(pairs) if values[a] != values[b])
+                goal |= mask
+                steps, gap = _witness(language, word, subset)
+                score = (i - gap["step"], gap["kind"] != "timing", i, steps[-1]["us"],
+                         word, tuple(s["us"] for s in steps))
+                if mask not in best or score < best[mask][0]:
+                    best[mask] = (score, _probe(plans, steps, values, gap))
+    masks = sorted(best, key=lambda mask: best[mask][0])
+    unresolved = [[ranks[a], ranks[b]] for k, (a, b) in enumerate(pairs) if not goal & (1 << k)]
+    # Keep every achievable partition so minimum cardinality can be audited
+    # independently of the optimizer. Only the selected probes have Rust logs.
+    classes = []
+    for mask in masks:
+        groups = defaultdict(list)
+        for rank, value in zip(ranks, best[mask][1]["predicted"]):
+            groups[value].append(rank)
+        classes.append(list(groups.values()))
+    report.update(partitions=len(best), response_classes=classes, unresolved=unresolved,
+                  separated=len(pairs) - len(unresolved))
+    for index in _minimum(masks, goal):
+        mask = masks[index]
+        probe = best[mask][1]
+        probe["partition"] = index + 1
+        probe["separates"] = [[ranks[a], ranks[b]] for k, (a, b) in enumerate(pairs) if mask & (1 << k)]
+        report["probes"].append(probe)
+    report["state"] = "predicted" if goal else "no_difference"
+    return report

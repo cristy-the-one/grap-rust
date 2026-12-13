@@ -79,6 +79,12 @@ Grap replays both on compiled Rust, refines its search, then emits a
 certificate for the next design. Restoring one missing timing boundary
 shows exactly where that guarantee ends.
 
+**Find missing requirements** with [specification adequacy](docs/specification-adequacy.md).
+Six certified timers disagree outside the sparse table. Grap rediscovers
+the missing 99 µs boundary and finds four questions that separate all 15
+pairs. Compare their answers with the original build and try a proposed
+answer in a separate suite.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

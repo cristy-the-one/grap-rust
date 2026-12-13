@@ -17,6 +17,32 @@ from grap_mcp.evidence.challenge_review import render_challenge  # noqa: E402
 from grap_mcp.evidence.impact_campaign import save  # noqa: E402
 
 
+def _print_adequacy(trial, evidence):
+    print(f'    Specification adequacy  {trial["state"]}  up to {trial["depth"]} events  '
+          f'{trial.get("reason", "")}'.rstrip())
+    if trial["state"] not in ("confirmed", "no_difference"):
+        return
+    print(f'      {len(trial["ranks"])} certified controllers  {trial["cells"]} symbolic regions  '
+          f'{trial["separated"]}/{trial["pairs"]} pairs distinguished')
+    if trial["unresolved"]:
+        print(f'      Unresolved within this search  {trial["unresolved"]}')
+    if trial["state"] == "confirmed":
+        print(f'      Minimum set of {len(trial["questions"])} first-disagreement questions within this search')
+        original = trial["original"]
+        if original["state"] == "measured":
+            print(f'      Original returned {original["values"]}  matching designs on these questions {original["matches"]}')
+        else:
+            print(f'      Original comparison incomplete  {original["reason"]}')
+        for q in trial["questions"]:
+            print(f'      Q{q["probe"]}  {q["prompt"]}')
+            for item in q["alternatives"]:
+                print(f'        {item["value"]}  candidates {item["ranks"]}  {evidence / item["law"]}')
+        if len(trial["questions"]) > 1:
+            for answer in trial["answers"]:
+                path = evidence / answer["law"] if "law" in answer else "suite limit reached"
+                print(f'      Together  {answer["values"]}  candidates {answer["ranks"]}  {path}')
+
+
 def _print_comparison(comparison, evidence):
     print(f'    Comparison  {comparison["state"]}  {comparison.get("reason", "")}'.rstrip())
     for question in comparison.get("questions", []):
@@ -74,12 +100,16 @@ def main(argv=None):
                         help="maximum additional history and delay combinations per failing law (1-512)")
     parser.add_argument("--synthesize", action="store_true",
                         help="infer smaller controllers from the supplied laws and verify them with --run")
-    parser.add_argument("--synthesis-limit", type=int, default=2,
-                        help="maximum synthesized implementations per method to build (1-8)")
+    parser.add_argument("--synthesis-limit", type=int,
+                        help="maximum implementations per method (1-8, default 2 or 8 with --adequacy)")
     parser.add_argument("--prove", action="store_true",
                         help="include synthesis and require a checked invariant over every modeled history with --run")
     parser.add_argument("--proof-limit", type=int, default=4096,
                         help="maximum reachable states per candidate across its laws (1-65536)")
+    parser.add_argument("--adequacy", action="store_true",
+                        help="include --prove and find a minimum set of questions separating certified designs")
+    parser.add_argument("--adequacy-depth", type=int, default=4,
+                        help="maximum events per adequacy question including the final observation (1-5)")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per test execution")
     parser.add_argument("--json", action="store_true", help="print the complete challenge report")
     args = parser.parse_args(argv)
@@ -95,7 +125,8 @@ def main(argv=None):
                            distinguish=args.distinguish, probe_limit=args.probe_limit,
                            generalize=args.generalize, generalize_limit=args.generalize_limit,
                            synthesize=args.synthesize, synthesis_limit=args.synthesis_limit,
-                           prove=args.prove, proof_limit=args.proof_limit)
+                           prove=args.prove, proof_limit=args.proof_limit,
+                           adequacy=args.adequacy, adequacy_depth=args.adequacy_depth)
         save(args.out / "challenge.json", result)
         with (args.out / "review.html").open("x", encoding="utf-8", newline="") as file:
             file.write(render_challenge(result))
@@ -145,6 +176,8 @@ def main(argv=None):
                         print(f'      Replay  {args.out / "evidence" / ex["source"]}')
                 if "patch" in plan:
                     print(f'      {args.out / "evidence" / plan["patch"]}')
+            if "adequacy" in data:
+                _print_adequacy(data["adequacy"], args.out / "evidence")
             trial = data.get("comparison", {})
             if trial.get("state") == "distinguished":
                 probe = trial["probes"][0]

@@ -3,6 +3,7 @@
 from collections import Counter
 from html import escape
 
+from .adequacy_review import adequacy_review
 from .diagnosis_review import _events, _link
 
 
@@ -163,6 +164,8 @@ def synthesis_review(reports, laws):
         if conflict := data.get("conflict"):
             yield (f'<p>Conflicting requirements for <code>{_events(conflict["inputs"])}</code> '
                    f'give outputs {escape(str(conflict["expected"]))}.</p>')
+        if "adequacy" in data:
+            yield from adequacy_review(data["adequacy"])
         if data.get("families"):
             if "proof_limit" in data:
                 yield '<details><summary>Exact transition tables covered by the proof search</summary>'
