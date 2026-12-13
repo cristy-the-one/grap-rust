@@ -1,11 +1,67 @@
 # Which tests actually ran?
 
 `trace_paths` follows a fixed sequence of typed edges from a known node. The
-[evidence reader](../scripts/trace_evidence.py) uses it to answer three questions.
+[evidence reader](../scripts/trace_evidence.py) combines graph queries and local
+document analysis to answer four questions.
 
 * Which test observations link to a requirement, and where did those results come from?
 * Which I-PDUs and groups reference a signal in each ECUC configuration?
+* [Which checks does the requirement text suggest?](#discover-candidate-checks)
 * [Which individual checks are still open?](#review-individual-obligations)
+
+## Discover candidate checks
+
+Start with the [synthetic controller requirements](../examples/requirements.txt).
+The document path uses Python 3.11 or newer and the standard library. Run from
+the repository root in PowerShell. Use new names for exported files.
+
+```powershell
+python scripts/trace_evidence.py examples/requirements.txt --discover --requirement BUS-01
+python scripts/trace_evidence.py examples/requirements.txt --discover --html controller.html
+Start-Process .\controller.html
+```
+
+BUS-01 asks for an acknowledgement within 50 ms when ignition is on and the bus
+is awake. Grap proposes 49, 50 and 51 ms. It also suggests the following trials.
+
+| Ignition on | Bus awake | What to check |
+|---|---|---|
+| Yes | Yes | Check the response against the deadline. |
+| No | Yes | Record the response as a control. |
+| Yes | No | Record the response as a control. |
+
+This varies each condition once while holding the other fixed. The requirement
+leaves the outcome of both controls unspecified. The step comes from the precision
+of the written number. Confirm clock resolution and the physical domain before
+choosing test inputs.
+
+### Input and interpretation
+
+* **Text** uses UTF-8, one requirement per paragraph. Prefix a paragraph with
+  `[ID]` and a space for a stable key. The fallback is the filename stem and
+  first line number.
+* **ReqIF** uses requirement objects identified by SPEC-OBJECT IDENTIFIER.
+  Headings and definitions are skipped. **RST** uses the existing
+  `.. *_req:: Title` directives with an `:id:` field.
+* **Evidence ZIP** reads the RST requirements from one selected revision.
+  The discovery rules see only the body text. The next step uses the graph
+  to look for matching inputs. No verification plan is read during discovery.
+
+The deterministic rules recognise English `shall` and `must` clauses, some
+explicit conditions, timing and order, simple comparisons and inclusive ranges
+of the form `in the range 1 to 128`. Simple AND or OR guards of up to six
+terms get one-at-a-time trials. `unless` inverts the condition. `only if`
+introduces a necessary condition. Mixed or nested logic stays in the source
+for review. A match in a probe table means the literal numeric predicate
+holds, even if the required behavior is rejection. A reviewer must resolve
+ambiguous wording, missing units, references to other sentences and the
+expected result. The rules can miss constraints and misread natural language.
+
+Use `--json` for the normalized body, file and body hashes, and the original
+sentence behind each candidate. Half-open character offsets refer to that
+body, including when a clause inherits its subject. Candidate IDs are local
+to a requirement. They include a digest of the claim, kind and numeric
+expression, plus an occurrence number for duplicates.
 
 ## Reproduce the Kyron example
 
@@ -93,6 +149,46 @@ variants use `ComIPdu_1` and `Rte_COMCbkRxTOut_snD`. The reader isolates files
 even when absolute ECUC paths coincide. Group membership alone says nothing
 about runtime enablement. This is schema 4.0.3. No equivalence to R24-11
 requirement numbers or runtime behavior is inferred.
+
+## Compare suggested inputs with the archive
+
+With the expanded ZIP from above, generate an offline report and editable plan.
+
+```powershell
+python scripts/trace_evidence.py $full --revision c021cdcc --run 48519364606 --discover --html target/discovery.html --draft-plan target/draft.json
+python scripts/trace_evidence.py $full --revision c021cdcc --discover --requirement $req --json
+python scripts/trace_evidence.py $full --revision c021cdcc --gaps --profile target/draft.json
+```
+
+For these 24 Kyron requirements, discovery creates 39 test suggestions
+and 13 review items. Two numeric rules yield 11 probes. Eight values have
+execution records in the push run. Three are absent from the linked fixtures
+that Grap could decode.
+
+| Rule | Values observed | Additional values to consider |
+|---|---|---|
+| Worker count from 1 through 128 | 0, 1, 128, 129 | 2 and 127 just inside the range |
+| Reject sizes below 2 or outside the powers of two | 0, 1, 2, 4 | 3 isolates the power-of-two constraint above the minimum |
+
+The script compares configured values after fixture transformations. It requires
+a source-declared link, one numeric rule and a single decoded fixture name
+whose words occur in the title or body. This association is a hypothesis.
+Units, decimal scales and conflicting names leave it unmapped. Other tests,
+fixtures that could not be decoded and unlinked observations may cover the value.
+
+| Probe state | Meaning in the selected evidence |
+|---|---|
+| `observed` | At least one matching pass, failure or unexpected pass in a confirmed execution. |
+| `report_only` | A matching case exists without such an execution, for example a cached result or a skip. |
+| `not_observed` | The fixture contains the value but no matching, consistently linked observation was found. |
+| `missing_from_fixture` | The value is absent from the decoded linked fixtures. |
+| `unmapped` | The document stands alone or Grap could not select an input. |
+
+The draft uses the existing version 1 plan format. It preserves the requirement
+hashes and emits only `proposal` and `review` checks. All 24 requirements remain
+open even when a suggested input ran. Before promoting a suggestion to a scored
+check, confirm its meaning and supply the pinned test source, selector, assertion
+lines and any required inputs as described below. Keep the original plan intact.
 
 ## Review individual obligations
 

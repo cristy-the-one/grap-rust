@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a local evidence archive and trace requirements or COM configuration."""
+"""Discover checks from requirements or trace a local evidence archive."""
 
 from __future__ import annotations
 
@@ -14,21 +14,21 @@ from zipfile import BadZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-server"))
 
-import pygrap  # noqa: E402
-
 from grap_mcp.evidence.bundle import Bundle  # noqa: E402
-from grap_mcp.evidence.com import trace_signal  # noqa: E402
-from grap_mcp.evidence.obligations import assess, load_plan  # noqa: E402
-from grap_mcp.evidence.review import render_review  # noqa: E402
-from grap_mcp.evidence.verification import Verification  # noqa: E402
+from grap_mcp.evidence.proposals import discover, draft_plan, standalone  # noqa: E402
+from grap_mcp.evidence.review import render_discovery, render_review  # noqa: E402
 from grap_mcp.readers.arxml import ArxmlError  # noqa: E402
 
 
-def inspect(bundle, args):
-    if not (args.requirement or args.signal or args.matrix or args.gaps):
+def inspect(bundle, args, pygrap):
+    if not (args.requirement or args.signal or args.matrix or args.gaps or args.discover):
         counts = Counter((a.project, a.revision) for a in bundle.artifacts)
         return dict(revisions=[dict(project=p, revision=r, files=n)
                                for (p, r), n in sorted(counts.items())])
+    from grap_mcp.evidence.com import trace_signal
+    from grap_mcp.evidence.obligations import assess, load_plan
+    from grap_mcp.evidence.verification import Verification
+
     if not hasattr(pygrap, "PathStep"):
         raise ValueError("rebuild pygrap from this checkout to enable trace_paths")
     if args.gaps:
@@ -43,6 +43,9 @@ def inspect(bundle, args):
         if args.signal:
             return trace_signal(graph, files, args.signal, args.variant)
         verification = Verification(graph, files)
+        if args.discover:
+            return discover(verification.requirements, project=project, revision=verification.revision,
+                            verification=verification, requirement=args.requirement, run_id=args.run)
         if args.gaps:
             return assess(verification, plan, requirement=args.requirement, run_id=args.run)
         if args.matrix:
@@ -89,13 +92,43 @@ def display_gaps(result):
                     print(f"    Without a pass in this report  {report['missing_values']}")
 
 
+def display_discovery(result):
+    rows = result["discovery"]
+    print(f"Requirements  {len(rows)}    Candidate checks for review  {sum(result['summary'].values())}")
+    if result["run_id"] is not None:
+        print(f"Run {result['run_id']}")
+    if result["probe_summary"]:
+        print("Probes  " + ", ".join(f"{n} {s}" for s, n in result["probe_summary"].items()))
+    for row in rows:
+        title = "" if row["title"] == row["id"] else "  " + row["title"]
+        print(f"\n{row['id']}{title}  ({len(row['checks'])} checks)")
+        for check in row["checks"]:
+            boundary = check.get("boundary")
+            if not boundary and len(rows) > 1:
+                continue
+            print(f"  {check['claim']}")
+            print("  " + (check.get("proposal") or check["review"]))
+            if boundary:
+                print("  " + boundary["rationale"])
+                for p in boundary["probes"]:
+                    print(f"    {p['value']:>12}   matches={p['matches']!s:5}   {p['state']:20} {p['reason']}")
+            elif guard := check.get("guard"):
+                print(f"  Guard  {guard['keyword']} {guard['text']}")
+                for scenario in guard.get("scenarios", []):
+                    print(f"    {scenario['values']}   applies={scenario['triggers']}")
+
+
 def display(result):
-    print(f"Verified {result['verified_files']} files   Reference only {result['references_only']}")
+    if "verified_files" in result:
+        print(f"Verified {result['verified_files']} files   Reference only {result['references_only']}")
     if "revisions" in result:
         for item in result["revisions"]:
             print(f"{item['project']:20} {item['revision']}  {item['files']:3} files")
         return
     print(f"{result['project']} @ {result['revision']}   {result.get('evidence', '')}".rstrip())
+    if "discovery" in result:
+        display_discovery(result)
+        return
     if "obligations" in result:
         display_gaps(result)
         return
@@ -157,14 +190,34 @@ def display(result):
             print("  WARNING  JUnit and test definition cite different requirement IDs")
 
 
+def analyze(args):
+    if args.discover and args.archive.suffix.lower() in {".txt", ".rst", ".reqif"}:
+        if args.run is not None or args.revision or args.shards != 1:
+            raise ValueError("run, revision and shard selection require an evidence ZIP")
+        records = standalone(args.archive)
+        digest = next(iter(records.values()))["source"]["sha256"] if records else ""
+        return discover(records, project=args.project or args.archive.stem, revision=digest,
+                        requirement=args.requirement)
+    bundle = Bundle.load(args.archive)
+    import pygrap
+    try:
+        result = inspect(bundle, args, pygrap)
+    except pygrap.GraphError as exc:
+        raise ValueError(str(exc)) from exc
+    result.update(verified_files=len(bundle.artifacts), references_only=len(bundle.references_only))
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, help="ZIP containing manifest.jsonl and raw/")
+    parser.add_argument("archive", type=Path, help="evidence ZIP or, for --discover, .txt, .rst or .reqif")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--matrix", action="store_true", help="summarize links for every requirement")
     modes.add_argument("--requirement", help="exact requirement ID")
     modes.add_argument("--signal", help="COM signal short name or absolute ECUC path")
     parser.add_argument("--gaps", action="store_true", help="check the obligation plan, optionally for one requirement")
+    parser.add_argument("--discover", action="store_true", help="derive candidate checks from requirement text")
+    parser.add_argument("--draft-plan", type=Path, help="export --discover proposals as a new JSON plan")
     parser.add_argument("--profile", type=Path, help="custom --gaps JSON plan (default Kyron sample)")
     parser.add_argument("--fail-on-gap", action="store_true", help="exit 1 for any open requirement with --gaps")
     parser.add_argument("--project", help="defaults to kyron for requirements, a-comstack for signals")
@@ -176,37 +229,50 @@ def main(argv=None):
     parser.add_argument("--shards", type=int, default=1, help="1 for a local graph, 2-64 for a cluster")
     outputs = parser.add_mutually_exclusive_group()
     outputs.add_argument("--json", action="store_true", help="all matched cases and source locators")
-    outputs.add_argument("--html", type=Path, help="write the --gaps review to a new offline HTML file")
+    outputs.add_argument("--html", type=Path, help="write a new offline --gaps or --discover review")
     args = parser.parse_args(argv)
-    if args.gaps and (args.signal or args.matrix or args.parameter is not None or args.executed_only):
-        parser.error("--gaps accepts --requirement and --run and retains all selected evidence")
-    if not args.gaps and (args.profile is not None or args.fail_on_gap or args.html):
-        parser.error("--profile, --html and --fail-on-gap require --gaps")
+    if args.gaps and args.discover:
+        parser.error("choose either --gaps or --discover")
+    review = args.gaps or args.discover
+    if review and (args.signal or args.matrix or args.parameter is not None or args.executed_only):
+        parser.error("--gaps and --discover accept --requirement and --run and retain all selected evidence")
+    if not args.gaps and (args.profile is not None or args.fail_on_gap):
+        parser.error("--profile and --fail-on-gap require --gaps")
+    if not args.discover and args.draft_plan:
+        parser.error("--draft-plan requires --discover")
+    if not review and args.html:
+        parser.error("--html requires --gaps or --discover")
     if not args.signal and args.variant:
         parser.error("--variant requires --signal")
     if not args.requirement and args.parameter is not None:
         parser.error("--parameter requires --requirement")
-    if not (args.requirement or args.matrix or args.gaps) and (args.run is not None or args.executed_only):
-        parser.error("run filters require --requirement, --matrix or --gaps")
-    if not (args.requirement or args.signal or args.matrix or args.gaps) and (args.project or args.revision):
-        parser.error("choose --matrix, --requirement, --signal or --gaps to select a project revision")
+    if not (args.requirement or args.matrix or review) and (args.run is not None or args.executed_only):
+        parser.error("run filters require --requirement, --matrix, --discover or --gaps")
+    if not (args.requirement or args.signal or args.matrix or review) and (args.project or args.revision):
+        parser.error("select an analysis mode to choose a project revision")
     if not 1 <= args.shards <= 64:
         parser.error("--shards must be between 1 and 64")
     try:
-        bundle = Bundle.load(args.archive)
-        result = inspect(bundle, args)
-    except (OSError, ValueError, BadZipFile, KeyError, TypeError, SyntaxError,
-            ET.ParseError, ArxmlError, pygrap.GraphError) as exc:
-        parser.error(str(exc))
-    result.update(verified_files=len(bundle.artifacts), references_only=len(bundle.references_only))
-    if args.html:
-        page = "\n".join(render_review(result))
-        try:
+        if args.draft_plan and args.html and args.draft_plan.resolve() == args.html.resolve():
+            parser.error("choose distinct paths for the draft and the review")
+        for path in (args.html, args.draft_plan):
+            if path and path.exists():
+                parser.error(f"output already exists: {path}")
+        result = analyze(args)
+        if args.draft_plan:
+            with args.draft_plan.open("x", encoding="utf-8") as output:
+                json.dump(draft_plan(result), output, indent=2, ensure_ascii=False)
+                output.write("\n")
+        if args.html:
+            render = render_discovery if args.discover else render_review
             with args.html.open("x", encoding="utf-8") as output:
-                output.write(page)
-        except OSError as exc:
-            parser.error(str(exc))
-        print(f"Wrote {args.html} with {result['open_requirements']} open requirements")
+                output.write("\n".join(render(result)))
+    except (OSError, ImportError, ValueError, BadZipFile, KeyError, TypeError, SyntaxError,
+            ET.ParseError, ArxmlError) as exc:
+        parser.error(str(exc))
+    if args.html:
+        print(f"Wrote {args.html} with {len(result['discovery'])} requirements for review" if args.discover
+              else f"Wrote {args.html} with {result['open_requirements']} open requirements")
     elif args.json:
         print(json.dumps(result, indent=2))
     else:

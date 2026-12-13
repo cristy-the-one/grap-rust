@@ -18,6 +18,12 @@ including ranking changes and the limits of sharded text scoring.
 Trace one requirement through test definitions to CI results, compare cached
 and executed runs, or inspect a signal across separate AUTOSAR configurations.
 
+**Draft checks from requirements** with
+`python scripts/trace_evidence.py examples/requirements.txt --discover --requirement BUS-01`.
+The [discovery guide](docs/evidence.md#discover-candidate-checks) shows how to
+review guard combinations, probe numeric limits and compare inputs with test runs.
+The plain text example needs only Python 3.11 or newer.
+
 ## Architecture and project history
 
 Its architecture starts with [`core_graph_design.md`](./core_graph_design.md).

@@ -1,4 +1,4 @@
-"""Offline HTML review of a gap assessment. No scripts, remote assets or raw logs."""
+"""Offline reviews for assessment and discovery. No scripts, remote assets or raw logs."""
 
 from __future__ import annotations
 
@@ -117,3 +117,112 @@ Open items include proposed tests and manual reviews.</p></header>
         yield "</section></details>"
     yield """<footer>Source links open GitHub. All counts come from the selected local archive.
 Use the JSON output for the full list of observations and source hashes.</footer></main></body></html>"""
+
+
+_DISCOVERY_STYLE = """
+table{width:100%;border-collapse:collapse;font-size:14px;margin:12px 0}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid #e3eaec}
+th{color:#365462;background:#f2f6f7;font-size:13px}
+tr.new{background:#fff0d9;color:#7e3806;font-weight:650}
+td:first-child{font-variant-numeric:tabular-nums;font-weight:650}
+summary{overflow-wrap:anywhere}
+article.clause{border-color:#9cbdc8}
+article.clause b{color:#365462}
+#numeric:checked~details.plain,#numeric:checked~details .clause{display:none}
+@media(max-width:600px){td,th{padding:5px 3px}table{font-size:12px}article{padding:1px 8px}}
+"""
+
+
+def _show_boundary(rule):
+    unit = " " + rule["unit"] if rule["unit"] else ""
+    fixture = escape(rule["fixture"] or "Input")
+    yield f'<p class="sub">{escape(rule["rationale"])} Suggested step {escape(rule["step"] + unit)}.</p>'
+    yield f'<table><thead><tr><th>{fixture}</th><th>Why this value?</th><th>Matches rule?</th><th>Evidence</th>'
+    yield '<th>Source and results</th></tr></thead><tbody>'
+    for probe in rule["probes"]:
+        state = probe["state"]
+        style = ' class="new"' if state == "missing_from_fixture" else ""
+        truth = "Yes" if probe["matches"] else "No"
+        yield f'<tr{style}><td>{escape(probe["value"] + unit)}</td><td>{escape(probe["reason"])}</td><td>{truth}</td>'
+        yield f'<td>{escape(state.replace("_", " "))}</td><td>'
+        links = [_link(site["source"].get("url"), f'Fixture L{site["fixture_line"]}', site["fixture_line"])
+                 for site in probe.get("definitions", [])]
+        for obs in probe.get("observations", []):
+            counts = ", ".join(f"{n} {s}" for s, n in sorted(obs["counts"].items()))
+            links.append(_link(obs["url"], f'{obs["run"]}/{obs["attempt"]} · {obs["origin"]} · {counts}'))
+        yield "<br>".join(links) or "—"
+        yield "</td></tr>"
+    yield "</tbody></table>"
+
+
+def _show_guard(guard):
+    yield f'<p class="sub">Guard &nbsp; {escape(guard["keyword"])} {escape(guard["text"])}</p>'
+    if "scenarios" in guard:
+        yield "<table><thead><tr>"
+        for term in guard["terms"]:
+            yield f"<th>{escape(term)}</th>"
+        yield "<th>Check response?</th></tr></thead><tbody>"
+        for case in guard["scenarios"]:
+            cells = "".join(f"<td>{value}</td>" for value in case["values"])
+            action = "Yes" if case["triggers"] else "Control only"
+            yield f"<tr>{cells}<td>{action}</td></tr>"
+        yield "</tbody></table>"
+
+
+def render_discovery(data):
+    rows = data["discovery"]
+    title = escape(data["project"]) + " / Candidate checks"
+    probes = data["probe_summary"]
+    scope = "source only" if data["evidence_scope"] == "document" else "all runs"
+    if data["run_id"] is not None:
+        scope = f'run {data["run_id"]}'
+    yield f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>{title}</title><style>{_STYLE}{_DISCOVERY_STYLE}</style></head><body><main>
+<header><div class="kicker">grap &nbsp; / &nbsp; Requirement discovery</div>
+<h1>{title}</h1><p class="mono">{escape(data["revision"])} &nbsp; · &nbsp; {scope}</p>
+<p>These suggestions need engineering review. A match means the number satisfies the quoted
+condition, which can itself require rejection. An observed input alone proves no coverage.</p></header>
+<div class="stats"><div><strong>{len(rows)}</strong>Requirements</div>
+<div><strong>{sum(data["summary"].values())}</strong>Candidate checks</div>
+<div><strong>{sum(probes.values())}</strong>Boundary probes</div>"""
+    if data["evidence_scope"] == "archive":
+        yield f'<div><strong>{probes.get("observed", 0)}</strong>Inputs observed</div>'
+        yield f'<div><strong>{probes.get("missing_from_fixture", 0)}</strong>Missing from fixtures</div>'
+    yield "</div>"
+    if probes:
+        yield '<input id="numeric" type="checkbox"> <label for="numeric">Show only numeric rules</label>'
+
+    def priority(row):
+        if any(c["state"] == "suggested_input" for c in row["checks"]):
+            return 0
+        return 1 if any("boundary" in c for c in row["checks"]) else 2
+
+    for row in sorted(rows, key=priority):
+        source = row["source"]
+        numeric = priority(row) < 2
+        kind = "numeric" if numeric else "plain"
+        expanded = "open" if len(rows) == 1 or numeric or len(rows) <= 5 else ""
+        missing = sum(p["state"] == "missing_from_fixture" for c in row["checks"]
+                      for p in c.get("boundary", {}).get("probes", []))
+        label = f"{missing} missing" if missing else f'{len(row["checks"])} to review'
+        yield f'<details class="{kind}" {expanded}><summary><span>{label}</span>{escape(row["title"])}</summary><section>'
+        link = _link(source.get("url"), row["id"], source.get("line"))
+        line = f' · L{source["line"]}' if "line" in source else ""
+        yield f'<div class="mono">{link} · {escape(source["path"])}{line}</div>'
+        for c in sorted(row["checks"], key=lambda c: c["kind"]):
+            name = c["boundary"]["expression"] if "boundary" in c else c["state"]
+            yield f'<article class="{c["kind"]}"><b>{escape(name)}</b><p>{escape(c["claim"])}</p>'
+            if c["span"]["quote"] and c["span"]["quote"] != c["claim"]:
+                yield f'<small>Source &nbsp; {escape(c["span"]["quote"])}</small>'
+            yield f'<p class="sub">{escape(c.get("proposal") or c["review"])}</p>'
+            if "boundary" in c:
+                yield from _show_boundary(c["boundary"])
+            elif c.get("guard"):
+                yield from _show_guard(c["guard"])
+            yield "</article>"
+        yield "</section></details>"
+    yield """<footer>Missing means absent from decoded, linked fixtures in this revision.
+Unmapped inputs require manual association. The JSON report includes source hashes and offsets.
+</footer></main></body></html>"""
