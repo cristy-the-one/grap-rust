@@ -21,6 +21,7 @@ section p{margin:4px 0 10px}section article{padding:2px 14px;margin-bottom:8px}
 .timeline td,.timeline th{padding:9px 12px;text-align:left;border-bottom:1px solid #e1eaef;white-space:nowrap}
 .timeline th{background:#e8f1f5;color:#244a5e;font-size:13px}
 .mismatch{background:#fff1df;color:#8f390a;font-weight:650}
+.fits{background:#dff5ee;color:#125948;font-weight:650}
 .history{padding:14px 18px}.history p:last-child{margin-bottom:0}
 .history code{color:#244a5e}
 """

@@ -61,6 +61,10 @@ and what it should return. The two observed answers are hypotheses.
 A third output, a rejected call or a requirement that permits either
 behavior may be appropriate.
 
+Use [`--generalize`](generalize.md) to check whether the same answer holds
+on other visits to this state and at neighboring delays. The original model
+and these one-history alternatives stay available independently.
+
 ## Try both answers
 
 Each alternative is a separate laws file. It keeps the original 81 cases

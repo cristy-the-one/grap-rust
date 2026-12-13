@@ -100,7 +100,8 @@ def _status(result, report, generated, checks):
 
 
 def challenge(project, profile, rules, folder, *, run=False, mutate=(), template=None, limit=16, timeout=10,
-              shrink_limit=32, diagnose=False, diagnosis_limit=8, distinguish=False, probe_limit=32):
+              shrink_limit=32, diagnose=False, diagnosis_limit=8, distinguish=False, probe_limit=32,
+              generalize=False, generalize_limit=128):
     """Build a test-only candidate and keep its observations separate from injected edits."""
     if type(shrink_limit) is not int or not 1 <= shrink_limit <= 512:
         raise ValueError("shrink limit must be between 1 and 512")
@@ -108,6 +109,8 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
         raise ValueError("diagnosis limit must be between 1 and 32")
     if type(probe_limit) is not int or not 1 <= probe_limit <= 128:
         raise ValueError("probe limit must be between 1 and 128")
+    if type(generalize_limit) is not int or not 1 <= generalize_limit <= 512:
+        raise ValueError("generalization limit must be between 1 and 512")
     links, profile_ref = load_links(project, profile)
     laws, law_ref, rust = compile_laws(project, links, rules)
     generated = {law["test"]: key for key, law in laws.items()}
@@ -168,9 +171,10 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
         result["state"], result["exit_code"] = _status(result, report, generated, checks)
         if result["state"] == "counterexample":
             reduce_failures(project, links, result, folder, timeout, shrink_limit, report["lock_sha256"])
-    if diagnose or distinguish:
+    if diagnose or distinguish or generalize:
         lock = report.get("lock_sha256") if run else None
         diagnose_failures(project, links, rules, result, checks, evidence, timeout, lock, diagnosis_limit,
-                          probe_limit=probe_limit if distinguish else None)
+                          probe_limit=probe_limit if distinguish or generalize else None,
+                          generalize_limit=generalize_limit if generalize else None)
     _record(result, nodes, evidence / "graph")
     return result

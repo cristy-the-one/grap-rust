@@ -6,6 +6,7 @@ from collections import defaultdict
 from itertools import combinations
 import re
 
+from . import generalize
 from .cargo_laws import MAX_CASES, MAX_LAWS, rust_source
 from .cargo_project import digest
 from .impact_campaign import save
@@ -50,14 +51,18 @@ def _splits(plans, steps):
 
 def _covered(laws, function):
     """Another supplied law on this method may already constrain this exact input."""
-    known = set()
+    known = defaultdict(set)
     for law in laws:
         if law["kind"] == "state_machine" and law["function"] == function and law["model"]["driver"] == "library":
             for case in law["cases"]:
                 word = ()
                 for row in case["steps"]:
                     word += ((row["event"], row["us"]),)
-                    known.add(word)
+                    # Coverage alone excludes an input from discovery. Only a
+                    # declared output can conflict with a proposed rule.
+                    outputs = known[word]
+                    if "expect" in row:
+                        outputs.add(row["expect"])
     return known
 
 
@@ -94,7 +99,7 @@ def _body(driver, steps, probe):
     """Assert only the legal prefix. The final output has no oracle."""
     method = driver["method"]
     lines = [f'    let mut device = {driver["receiver"]}::default();']
-    for row in steps[:probe["prefix"]]:
+    for row in steps:
         lines.append(f'    assert_eq!(device.{method}("{row["event"]}", {row["us"]}), {row["expect"]});')
     lines.append(f'    let actual: i32 = device.{method}("{probe["event"]}", {probe["us"]});')
     lines.append(f'    println!("{_MARKER} {probe["number"]} {probe["event"]} {probe["us"]} {{actual}}");')
@@ -187,7 +192,8 @@ def _execute(suite, project, law, layout, steps, plans, folder, data):
     bodies = []
     for i, probe in enumerate(data["probes"], 1):
         probe.update(number=i, responses=[], test=f"grap_questions::probe_{i}")
-        bodies.append((f"probe_{i}", _body(law["driver"], steps, probe)))
+        history = probe["history"] if "history" in probe else steps[:probe["prefix"]]
+        bodies.append((f"probe_{i}", _body(law["driver"], history, probe)))
     source = rust_source(project.package, bodies)
     tests = [p["test"] for p in data["probes"]]
     base = project.with_test_sources({_SOURCE: source})
@@ -210,7 +216,7 @@ def _execute(suite, project, law, layout, steps, plans, folder, data):
             probe["responses"].append(response)
 
 
-def distinguish(suite, project, law, layout, steps, result, work):
+def distinguish(suite, project, law, layout, steps, result, work, *, generalize_limit=None):
     """Look outside the model only on request, leaving every original verdict intact."""
     data = result["comparison"]
     plans = [p for p in result["candidates"] if p["state"] == "verified"]
@@ -240,6 +246,16 @@ def distinguish(suite, project, law, layout, steps, result, work):
             data["clarification"] = _clarification(splits, tied)
     except ValueError as exc:
         data.update(state="incomplete", reason=str(exc))
+        return
+    if generalize_limit and data["questions"]:
+        full = suite.laws[law["test"]]
+        folder = work / "generalization"
+        try:
+            trial = data["generalization"] = generalize.plan(full, data, steps, generalize_limit, known)
+            _execute(suite, project, full, layout, steps, plans, folder, trial)
+            generalize.assess(suite, project, full, data, steps, known, folder)
+        except ValueError as exc:
+            data.setdefault("generalization", {}).update(state="incomplete", reason=str(exc))
 
 
 def _clarification(splits, tied):
@@ -265,3 +281,4 @@ def record_questions(graph, parent, data):
                 plan = data["candidates"][rank - 1]
                 graph.add_edge(plan["node"], node, 1.0, dict(role="predicts", actual=group["value"],
                                                            rank=rank, hypothesis_sha256=group["sha256"]))
+    generalize.record_rules(graph, data)

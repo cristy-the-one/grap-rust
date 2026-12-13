@@ -17,6 +17,37 @@ from grap_mcp.evidence.challenge_review import render_challenge  # noqa: E402
 from grap_mcp.evidence.impact_campaign import save  # noqa: E402
 
 
+def _print_comparison(comparison, evidence):
+    print(f'    Comparison  {comparison["state"]}  {comparison.get("reason", "")}'.rstrip())
+    for question in comparison.get("questions", []):
+        print(f'      Outside model  {question["prompt"]}')
+        for item in question["alternatives"]:
+            print(f'        {item["value"]}  candidates {item["ranks"]}  '
+                  f'{evidence / item["law"]}')
+    if "clarification" in comparison:
+        print("      " + comparison["clarification"])
+    trial = comparison.get("generalization")
+    if not trial:
+        return
+    print(f'    Generalization  {trial["state"]}  {trial.get("reason", "")}'.rstrip())
+    if "reason" in trial:
+        return
+    for rule in trial["rules"]:
+        when = "sampled delays" if rule["scope"] == "state" else f'{rule["delays_us"][0]} us'
+        fits = [v["rank"] for v in rule["evaluations"] if v["state"] == "fits"]
+        print(f'      {rule["state"]} / {rule["event"]} = {rule["expect"]}  {when}  '
+              f'{rule["tested"]}/{rule["total"]} tested  {rule["verdict"]}  fits {fits}')
+        if "common_witness" in rule:
+            probe = trial["probes"][rule["common_witness"] - 1]
+            word = " -> ".join(f'{s["event"]}@{s["us"]}' for s in [*probe["history"], probe])
+            outputs = sorted({row["actual"] for row in probe["responses"]})
+            print(f'        All resets failed  {word}  observed {outputs}')
+        if "law" in rule:
+            print(f'        Hypothesis  {evidence / rule["law"]}')
+        elif "export_issue" in rule:
+            print(f'        {rule["export_issue"]}')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path, help="Cargo library checkout")
@@ -37,6 +68,10 @@ def main(argv=None):
                         help="include diagnosis and compare verified resets on inputs outside the model with --run")
     parser.add_argument("--probe-limit", type=int, default=32,
                         help="maximum exploratory inputs per failing law with --distinguish (1-128)")
+    parser.add_argument("--generalize", action="store_true",
+                        help="include --distinguish and test possible answers across histories and time boundaries")
+    parser.add_argument("--generalize-limit", type=int, default=128,
+                        help="maximum additional history and delay combinations per failing law (1-512)")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per test execution")
     parser.add_argument("--json", action="store_true", help="print the complete challenge report")
     args = parser.parse_args(argv)
@@ -49,7 +84,8 @@ def main(argv=None):
         result = challenge(CargoProject(args.project), args.profile, args.laws, args.out, run=args.run,
                            mutate=args.mutate, template=template, limit=args.limit, timeout=args.timeout,
                            shrink_limit=args.shrink_limit, diagnose=args.diagnose, diagnosis_limit=args.diagnosis_limit,
-                           distinguish=args.distinguish, probe_limit=args.probe_limit)
+                           distinguish=args.distinguish, probe_limit=args.probe_limit,
+                           generalize=args.generalize, generalize_limit=args.generalize_limit)
         save(args.out / "challenge.json", result)
         with (args.out / "review.html").open("x", encoding="utf-8", newline="") as file:
             file.write(render_challenge(result))
@@ -77,14 +113,7 @@ def main(argv=None):
                         print(f'         First change at step {plan["first_difference"]}  '
                               f'{args.out / "evidence" / plan["patch"]}')
                 if comparison := diag.get("comparison"):
-                    print(f'    Comparison  {comparison["state"]}  {comparison.get("reason", "")}'.rstrip())
-                    for question in comparison.get("questions", []):
-                        print(f'      Outside model  {question["prompt"]}')
-                        for item in question["alternatives"]:
-                            print(f'        {item["value"]}  candidates {item["ranks"]}  '
-                                  f'{args.out / "evidence" / item["law"]}')
-                    if "clarification" in comparison:
-                        print("      " + comparison["clarification"])
+                    _print_comparison(comparison, args.out / "evidence")
         if "regression" in result:
             print(f'Replay laws  {args.out / result["regression"]["rules"]}')
         if rows := result["measurements"]:

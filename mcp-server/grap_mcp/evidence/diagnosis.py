@@ -201,10 +201,12 @@ class _Suite:
         state = "incomplete" if incomplete else "unresolved"
         result.update(state="verified" if verified else state, verified=verified)
         if "comparison" in result:
-            distinguish(self, base, law, layout, histories[_FOCUS]["steps"], result, work)
+            distinguish(self, base, law, layout, histories[_FOCUS]["steps"], result, work,
+                        generalize_limit=result["comparison"].get("generalize_limit"))
 
 
-def diagnose(project, links, rules, result, checks, evidence, timeout, lock, limit, *, probe_limit=None):
+def diagnose(project, links, rules, result, checks, evidence, timeout, lock, limit, *,
+             probe_limit=None, generalize_limit=None):
     """Additional evidence only. Never change the verdict on the unmodified program."""
     suite = None
     for key, law in result["laws"].items():
@@ -225,6 +227,8 @@ def diagnose(project, links, rules, result, checks, evidence, timeout, lock, lim
                     original_sha256=project.hashes[layout["path"]], limit=limit)
         if probe_limit:
             data["comparison"] = dict(state="planned", limit=probe_limit)
+            if generalize_limit:
+                data["comparison"]["generalize_limit"] = generalize_limit
         if result["state"] == "preview":
             continue
         try:

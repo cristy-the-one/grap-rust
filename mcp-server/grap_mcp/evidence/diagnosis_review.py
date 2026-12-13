@@ -80,15 +80,17 @@ def _resets(data, ranks):
 
 
 def _probe_table(comparison, selected):
-    probes = sorted(comparison["probes"], key=lambda p: (p["prefix"], p["event"], p["us"]))
-    yield ('<div class="timeline"><table><thead><tr><th>After step</th><th>Event</th>'
+    probes = sorted(comparison["probes"], key=lambda p: (p.get("prefix", 0), p["event"], p["us"]))
+    header = "History (µs)" if "rules" in comparison else "After step"
+    yield (f'<div class="timeline"><table><thead><tr><th>{header}</th><th>Event</th>'
            '<th>Delay (µs)</th><th>Time (µs)</th>')
     for run in comparison["runs"]:
         yield f'<th>Reset #{run["rank"]}</th>'
     yield '</tr></thead><tbody>'
     for probe in probes:
         css = ' class="mismatch"' if probe["number"] in selected else ""
-        yield (f'<tr{css}><td>{probe["prefix"]} · {escape(probe["state"])}</td>'
+        start = (_events(probe["history"]) or "Startup") if "history" in probe else probe["prefix"]
+        yield (f'<tr{css}><td>{start} · {escape(probe["state"])}</td>'
                f'<td><code>{escape(probe["event"])}</code></td><td>{probe["after_us"]}</td><td>{probe["us"]}</td>')
         for row in probe["responses"]:
             value = row.get("actual", "Unconfirmed")
@@ -96,6 +98,89 @@ def _probe_table(comparison, selected):
             yield f'<td>{value} <small> · Logs {logs}</small></td>'
         yield '</tr>'
     yield '</tbody></table></div>'
+
+
+def _heatmap(probes, delays, ranks):
+    histories = {}
+    for probe in probes:
+        name = _events(probe["history"]) or "Startup"
+        histories.setdefault(name, {})[probe["after_us"]] = probe["responses"]
+    yield ('<details><summary>Compare histories by delay</summary><div class="history">'
+           f'<p>Columns show delays in µs. A single value means all resets agree. '
+           f'Split cells show outputs in rank order ({ranks}). A question mark means unconfirmed.</p>'
+           '<div class="timeline"><table><thead><tr><th>History (µs)</th>')
+    yield "".join(f'<th>+{d}</th>' for d in delays) + '</tr></thead><tbody>'
+    for history, columns in histories.items():
+        yield f'<tr><td><code>{history}</code></td>'
+        for delay in delays:
+            values = [str(r.get("actual", "?")) for r in columns.get(delay, [])]
+            if len(set(values)) > 1:
+                yield f'<td class="mismatch">{" / ".join(values)}</td>'
+            else:
+                yield f'<td>{values[0] if values else "—"}</td>'
+        yield '</tr>'
+    yield '</tbody></table></div></div></details>'
+
+
+def _rule_table(data, trial, rules):
+    names = {"none_fit": "No reset fits", "supported": "Fits sampled inputs",
+             "inconclusive": "Inconclusive", "conflict": "Conflicts with a law"}
+    yield ('<div class="timeline"><table><thead><tr><th>Required output</th><th>Delay (µs)</th>')
+    for run in trial["runs"]:
+        plan = data["candidates"][run["rank"] - 1]
+        yield f'<th>#{run["rank"]} · {escape(plan["event"])}</th>'
+    yield '<th>Result</th><th>Hypothesis</th></tr></thead><tbody>'
+    for rule in rules:
+        label = f'{escape(rule["label"])} ({rule["expect"]})' if rule["label"] else rule["expect"]
+        delay = "All sampled" if rule["scope"] == "state" else rule["delays_us"][0]
+        yield f'<tr><td>{label}</td><td>{delay}</td>'
+        for row in rule["evaluations"]:
+            css = ' class="fits"' if row["state"] == "fits" else ""
+            note = f' · {row["unknown"]} unknown' if row["unknown"] else ""
+            yield f'<td{css}>{row["matched"]} / {rule["total"]}{note}</td>'
+        if rule["conflicts"]:
+            yield f'<td colspan="{len(trial["runs"])}">Declared output differs</td>'
+        link = _link(rule["law"], f'{rule["cases"]} cases') if "law" in rule else "Withheld"
+        yield f'<td>{names[rule["verdict"]]}</td><td>{link}</td></tr>'
+    yield '</tbody></table></div>'
+    for rule in rules:
+        if issue := rule.get("export_issue"):
+            yield f'<p>Rule {rule["number"]} · {escape(issue)}</p>'
+        if rule["conflicts"]:
+            yield f'<p>Rule {rule["number"]} conflicts at delays {escape(str(rule["conflicts"]))} µs.</p>'
+        if "common_witness" in rule:
+            probe = trial["probes"][rule["common_witness"] - 1]
+            word = _events([*probe["history"], probe])
+            outputs = sorted({row["actual"] for row in probe["responses"]})
+            values = ", ".join(map(str, outputs))
+            yield (f'<p class="sub">All resets violate the proposed output {rule["expect"]} on '
+                   f'<code>{word}</code> · observed {values}</p>')
+
+
+def _generalization(data, trial):
+    yield '<h3>Does each answer hold across histories?</h3>'
+    if "reason" in trial:
+        yield f'<p>Generalization incomplete · {escape(trial["reason"])}</p>'
+        return
+    if trial["state"] != "complete":
+        yield ('<p>Some inputs were skipped or inconclusive. A repeatable mismatch still rules out '
+               'a candidate. Unknown results cannot establish a match.</p>')
+    groups = {}
+    for rule in trial["rules"]:
+        groups.setdefault((rule["state"], rule["event"]), []).append(rule)
+    for (state, event), rules in groups.items():
+        delays = sorted({d for rule in rules for d in rule["delays_us"]})
+        yield (f'<p>For <code>{escape(event)}</code> in state <code>{escape(state)}</code>, '
+               f'Grap planned {rules[0]["histories"]} histories at delays of {", ".join(map(str, delays))} µs. '
+               'Counts show how often each reset produced the proposed output. Each file tests a separate hypothesis.</p>')
+        yield from _rule_table(data, trial, rules)
+        probes = [p for p in trial["probes"] if (p["state"], p["event"]) == (state, event)]
+        yield from _heatmap(probes, delays, ", ".join(f'#{r["rank"]}' for r in trial["runs"]))
+    yield '<details><summary>All repeated observations and logs</summary><div class="history">'
+    yield from _probe_table(trial, set())
+    links = [_link(trial["source"], "Generated probes")]
+    links.extend(_link(r["report"], f'Reset #{r["rank"]} evidence') for r in trial["runs"])
+    yield '<p class="logs">' + ' · '.join(links) + '</p></div></details>'
 
 
 def _questions(data):
@@ -136,6 +221,10 @@ def _questions(data):
         links = [_link(comparison["source"], "Generated probes")]
         links.extend(_link(r["report"], f'Reset #{r["rank"]} evidence') for r in comparison["runs"])
         yield '<p class="logs">' + ' · '.join(links) + '</p></div></details>'
+    if trial := comparison.get("generalization"):
+        yield from _generalization(data, trial)
+    elif comparison.get("generalize_limit"):
+        yield '<p>No confirmed distinguishing question was available to generalize.</p>'
 
 
 def diagnosis_review(data):
@@ -144,6 +233,8 @@ def diagnosis_review(data):
         if comparison := data.get("comparison"):
             yield (f'<p>If multiple resets pass, compare up to {comparison["limit"]} inputs '
                    'outside the model in an executed challenge.</p>')
+            if cap := comparison.get("generalize_limit"):
+                yield f'<p>Test possible answers on up to {cap} additional history and delay combinations.</p>'
         return
     if "reason" in data:
         yield f'<p>State diagnosis {escape(data["state"])} · {escape(data["reason"])}</p>'
