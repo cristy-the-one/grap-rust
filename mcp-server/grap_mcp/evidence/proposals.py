@@ -11,7 +11,7 @@ from grap_mcp.readers.reqif import read_reqif
 
 from .bundle import Artifact
 from .definitions import requirements
-from .discovery import derive
+from .discovery import derive, matches_name
 
 
 def standalone(path: Path):
@@ -52,10 +52,6 @@ def standalone(path: Path):
     return records
 
 
-def _tokens(text):
-    return {word.removesuffix("s") for word in re.findall("[a-z0-9]+", text.lower())}
-
-
 def _match_fixture(req, families, boundary):
     """Only one unitless, integral constraint and a single compatible input."""
     if boundary["unit"] or boundary["step"] != "1":
@@ -66,7 +62,7 @@ def _match_fixture(req, families, boundary):
     if len(fixtures) != 1:
         return None, "Multiple fixture names could describe this input."
     fixture = next(iter(fixtures))
-    if not _tokens(fixture) or not _tokens(fixture) <= _tokens(req["title"] + " " + req["text"]):
+    if not matches_name(fixture, req):
         return None, "The fixture name does not match words in the requirement."
     return fixture, "One decoded fixture name matches the requirement. Confirm the association."
 

@@ -2,11 +2,12 @@
 
 `trace_paths` follows a fixed sequence of typed edges from a known node. The
 [evidence reader](../scripts/trace_evidence.py) combines graph queries and local
-document analysis to answer four questions.
+document analysis to answer five questions.
 
 * Which test observations link to a requirement, and where did those results come from?
 * Which I-PDUs and groups reference a signal in each ECUC configuration?
 * [Which checks does the requirement text suggest?](#discover-candidate-checks)
+* [Where do the requirement, code, tests and runs disagree?](#look-for-contradictions)
 * [Which individual checks are still open?](#review-individual-obligations)
 
 ## Discover candidate checks
@@ -189,6 +190,71 @@ hashes and emits only `proposal` and `review` checks. All 24 requirements remain
 open even when a suggested input ran. Before promoting a suggestion to a scored
 check, confirm its meaning and supply the pinned test source, selector, assertion
 lines and any required inputs as described below. Keep the original plan intact.
+
+## Look for contradictions
+
+Use the pygrap wheel from this checkout. The new `rust_evidence` binding reads
+Rust syntax with `syn` and keeps source locations. It never builds the archived
+project or expands its macros. From the repository root, select the ZIP and
+revision used above.
+
+```powershell
+python scripts/trace_evidence.py $full --revision c021cdcc --run 48519364606 --contradictions
+python scripts/trace_evidence.py $full --revision c021cdcc --run 48519364606 --contradictions --html target/conflicts.html
+python scripts/trace_evidence.py $full --revision c021cdcc --contradictions --requirement $req --json --fail-on-conflict
+```
+
+The HTML starts with boundaries, conflicting values, failed tests and gaps.
+Clear the checkbox to see the full comparison. Each row concerns a single
+requirement and configured integer. For example, an inclusive maximum of 16
+and a Rust expression `n < 16` disagree at 16. Grap checks neighbours of the
+implementation's constants too. An internal exclusion like `n != 9` can surface
+even when the test fixtures jump straight from 1 to 16.
+
+| Evidence | What the comparison uses |
+|---|---|
+| Requirement | One supported English configuration range or explicit acceptance or rejection rule. Ranges include both endpoints. Outside values require an explicit rejection statement. A one-way rule leaves its inverse unspecified. |
+| Rust | A single linked, top-level inherent setter with an unsigned argument. The leading `assert!` can join integer comparisons and `is_power_of_two()` with `&&`. Simple assignments and a trailing `self` may follow. |
+| Test intent | A linked pytest definition must directly forward the decoded fixture into the same field of the `runtime` dictionary in `test_config`. Its first executable statement must assert `results.return_code == ResultCode.SUCCESS` or `ResultCode.PANIC`. |
+| Run | Counts by run, attempt, origin and status, with a sample source locator per group. Only consistently linked passes and failures from confirmed executions qualify as direct results. |
+| Recorded outcome | Optional JUnit testcase property `return_code`, with exactly one integer and an archived `test_harness` file named `result_code.py` defining distinct literal values of `ResultCode.SUCCESS` and `ResultCode.PANIC`. Other codes remain undecoded. |
+
+This comparison interprets SUCCESS as acceptance and PANIC as rejection.
+Passing a setter's guard only permits entry. A subsequent operation may fail
+for an unrelated reason. A failure by itself supplies no actual return code.
+Review the individual assertion and the surrounding scenario before assigning
+a cause. Conflicts count distinct requirement/input pairs. One input can have
+several disagreeing pairs of sources. The JSON includes paths, source hashes,
+lines, fixture parameters, test names, grouped observations and reasons for
+abstention. `--run` limits observations and preserves the static comparisons.
+
+For Kyron revision `c021cdcc`, run `48519364606`, the analysis compares two
+of 24 requirements. It finds **no conflicting input among 49 sampled values**.
+There are 46 linked direct results and no decoded return codes. The 22 other
+requirements stay outside this comparison.
+
+| Candidate | Linked pytest fixture | Rust unit-test source in the expanded archive |
+|---|---|---|
+| 2 workers | Absent | Four calls in `runtime_impl.rs` |
+| 127 workers | Absent | `MAX_NUM_OF_WORKERS - 1` in `execution_engine.rs` |
+| Queue size 3 | Absent | No matching call found by this reader |
+
+Rust test references are syntax matches on the builder type and method names,
+including conditional tests. They say nothing about whether those tests ran.
+The reader follows literal arguments and simple file-local integer constants.
+It does not resolve imports, aliases, build configurations or dynamic dispatch.
+For `usize` the comparison conservatively uses the 32-bit range. Individual
+test configurations may include other variables. Unbound tests, unreadable
+Rust files and unsupported predicates stay visible. Agreement is limited to
+the inspected inputs.
+
+By default the command reports findings and exits successfully. With
+`--fail-on-conflict`, a conflicting input yields exit 1. An empty comparison
+or Rust parse error without any detected conflict yields exit 2. A partial
+comparison can still exit 0. Check `summary.abstained` if other requirements
+matter for a release decision. The [synthetic regression tests](../mcp-server/tests/test_contradictions.py)
+exercise changed limits, a contradictory passing test, cached reports, skipped
+cases, ambiguous inputs and actual return codes.
 
 ## Review individual obligations
 

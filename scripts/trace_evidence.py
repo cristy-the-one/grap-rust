@@ -16,12 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-server"))
 
 from grap_mcp.evidence.bundle import Bundle  # noqa: E402
 from grap_mcp.evidence.proposals import discover, draft_plan, standalone  # noqa: E402
-from grap_mcp.evidence.review import render_discovery, render_review  # noqa: E402
+from grap_mcp.evidence.review import render_comparisons, render_discovery, render_review  # noqa: E402
 from grap_mcp.readers.arxml import ArxmlError  # noqa: E402
 
 
 def inspect(bundle, args, pygrap):
-    if not (args.requirement or args.signal or args.matrix or args.gaps or args.discover):
+    if not (args.requirement or args.signal or args.matrix or args.gaps or args.discover or args.contradictions):
         counts = Counter((a.project, a.revision) for a in bundle.artifacts)
         return dict(revisions=[dict(project=p, revision=r, files=n)
                                for (p, r), n in sorted(counts.items())])
@@ -43,6 +43,9 @@ def inspect(bundle, args, pygrap):
         if args.signal:
             return trace_signal(graph, files, args.signal, args.variant)
         verification = Verification(graph, files)
+        if args.contradictions:
+            from grap_mcp.evidence.contradictions import contradictions
+            return contradictions(verification, requirement=args.requirement, run_id=args.run)
         if args.discover:
             return discover(verification.requirements, project=project, revision=verification.revision,
                             verification=verification, requirement=args.requirement, run_id=args.run)
@@ -118,6 +121,36 @@ def display_discovery(result):
                     print(f"    {scenario['values']}   applies={scenario['triggers']}")
 
 
+def display_comparisons(result):
+    summary = result["summary"]
+    print(f"Compared {summary['compared']} requirements  |  Abstained {summary['abstained']}  |  "
+          f"{summary['conflicts']} potential conflicts across {summary['values']} values")
+    print(f"Executed results {summary['executed']}  |  Explicit outcomes {summary['recorded']}  |  "
+          f"Inputs with failed tests {summary['failed_values']}")
+    for row in result["comparisons"]:
+        guard = row["guard"]
+        print(f"\n{row['id']}  {guard['source']['path']}:{guard['assert_line']}")
+        print(f"  {row['rule']['expression']}  /  {guard['owner']}::{guard['method']}")
+        for p in row["inputs"]:
+            if not (p["conflicts"] or p["failed_test"] or p["probe"]):
+                continue
+            codes = ", ".join(sorted({t["code"] for t in p["tests"]})) or "-"
+            print(f"  {p['value']:12}   rule={p['expected'] or '?':6}   guard={p['entry']:6}   "
+                  f"assertion={codes}   Rust test calls={len(p['rust_tests'])}")
+            for kind in p["conflicts"]:
+                print(f"    ! {kind.replace('_', ' ')}")
+            for obs in p["observations"]:
+                code = f"  return_code={obs['return_code']}" if obs["return_code"] is not None else ""
+                print(f"    {obs['run']}/{obs['attempt']}  {obs['origin']}  {obs['count']} {obs['status']}{code}")
+        if row["unbound_tests"]:
+            print(f"  Could not bind {len(row['unbound_tests'])} linked test definitions")
+    if not result["comparisons"]:
+        for r in result["abstentions"]:
+            print(f"  {r['id']}  {r['reason']}")
+    for err in result["parse_errors"]:
+        print(f"  Rust parse error  {err['source']['path']}  {err['reason']}")
+
+
 def display(result):
     if "verified_files" in result:
         print(f"Verified {result['verified_files']} files   Reference only {result['references_only']}")
@@ -126,6 +159,9 @@ def display(result):
             print(f"{item['project']:20} {item['revision']}  {item['files']:3} files")
         return
     print(f"{result['project']} @ {result['revision']}   {result.get('evidence', '')}".rstrip())
+    if "comparisons" in result:
+        display_comparisons(result)
+        return
     if "discovery" in result:
         display_discovery(result)
         return
@@ -215,8 +251,12 @@ def main(argv=None):
     modes.add_argument("--matrix", action="store_true", help="summarize links for every requirement")
     modes.add_argument("--requirement", help="exact requirement ID")
     modes.add_argument("--signal", help="COM signal short name or absolute ECUC path")
-    parser.add_argument("--gaps", action="store_true", help="check the obligation plan, optionally for one requirement")
-    parser.add_argument("--discover", action="store_true", help="derive candidate checks from requirement text")
+    reviews = parser.add_mutually_exclusive_group()
+    reviews.add_argument("--gaps", action="store_true", help="check the obligation plan, optionally for one requirement")
+    reviews.add_argument("--discover", action="store_true", help="derive candidate checks from requirement text")
+    reviews.add_argument("--contradictions", action="store_true", help="compare numeric rules, Rust guards, tests and runs")
+    parser.add_argument("--fail-on-conflict", action="store_true",
+                        help="exit 1 for any conflicting input with --contradictions")
     parser.add_argument("--draft-plan", type=Path, help="export --discover proposals as a new JSON plan")
     parser.add_argument("--profile", type=Path, help="custom --gaps JSON plan (default Kyron sample)")
     parser.add_argument("--fail-on-gap", action="store_true", help="exit 1 for any open requirement with --gaps")
@@ -229,25 +269,25 @@ def main(argv=None):
     parser.add_argument("--shards", type=int, default=1, help="1 for a local graph, 2-64 for a cluster")
     outputs = parser.add_mutually_exclusive_group()
     outputs.add_argument("--json", action="store_true", help="all matched cases and source locators")
-    outputs.add_argument("--html", type=Path, help="write a new offline --gaps or --discover review")
+    outputs.add_argument("--html", type=Path, help="write a new offline review")
     args = parser.parse_args(argv)
-    if args.gaps and args.discover:
-        parser.error("choose either --gaps or --discover")
-    review = args.gaps or args.discover
+    review = args.gaps or args.discover or args.contradictions
     if review and (args.signal or args.matrix or args.parameter is not None or args.executed_only):
-        parser.error("--gaps and --discover accept --requirement and --run and retain all selected evidence")
+        parser.error("reviews accept --requirement and --run and retain all selected evidence")
+    if args.fail_on_conflict and not args.contradictions:
+        parser.error("--fail-on-conflict requires --contradictions")
     if not args.gaps and (args.profile is not None or args.fail_on_gap):
         parser.error("--profile and --fail-on-gap require --gaps")
     if not args.discover and args.draft_plan:
         parser.error("--draft-plan requires --discover")
     if not review and args.html:
-        parser.error("--html requires --gaps or --discover")
+        parser.error("--html requires --gaps, --discover or --contradictions")
     if not args.signal and args.variant:
         parser.error("--variant requires --signal")
     if not args.requirement and args.parameter is not None:
         parser.error("--parameter requires --requirement")
     if not (args.requirement or args.matrix or review) and (args.run is not None or args.executed_only):
-        parser.error("run filters require --requirement, --matrix, --discover or --gaps")
+        parser.error("run filters require --requirement, --matrix or a review mode")
     if not (args.requirement or args.signal or args.matrix or review) and (args.project or args.revision):
         parser.error("select an analysis mode to choose a project revision")
     if not 1 <= args.shards <= 64:
@@ -264,21 +304,31 @@ def main(argv=None):
                 json.dump(draft_plan(result), output, indent=2, ensure_ascii=False)
                 output.write("\n")
         if args.html:
-            render = render_discovery if args.discover else render_review
+            render = (render_comparisons if args.contradictions else
+                      render_discovery if args.discover else render_review)
             with args.html.open("x", encoding="utf-8") as output:
                 output.write("\n".join(render(result)))
     except (OSError, ImportError, ValueError, BadZipFile, KeyError, TypeError, SyntaxError,
             ET.ParseError, ArxmlError) as exc:
         parser.error(str(exc))
     if args.html:
-        print(f"Wrote {args.html} with {len(result['discovery'])} requirements for review" if args.discover
-              else f"Wrote {args.html} with {result['open_requirements']} open requirements")
+        if args.contradictions:
+            print(f"Wrote {args.html}   Conflicting inputs  {result['summary']['conflicts']}")
+        elif args.discover:
+            print(f"Wrote {args.html} with {len(result['discovery'])} requirements for review")
+        else:
+            print(f"Wrote {args.html} with {result['open_requirements']} open requirements")
     elif args.json:
         print(json.dumps(result, indent=2))
     else:
         display(result)
     if args.fail_on_gap and result["open_requirements"]:
         raise SystemExit(1)
+    if args.fail_on_conflict:
+        if result["summary"]["conflicts"]:
+            raise SystemExit(1)
+        if not result["comparisons"] or result["parse_errors"]:
+            raise SystemExit(2)
 
 
 if __name__ == "__main__":

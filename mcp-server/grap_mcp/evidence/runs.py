@@ -20,6 +20,7 @@ class Observation:
     source: dict
     requirements: tuple[str, ...] = ()
     reason: str | None = None
+    return_code: int | None = None
 
 
 @dataclass
@@ -45,8 +46,11 @@ def _junit_cases(root, xml):
                 if tag == "skipped" and item.get("type") == "pytest.xfail":
                     status = "xfailed"
                 break
+        codes = [p.get("value", "") for p in case.findall("./properties/property")
+                 if p.get("name") == "return_code"]
+        actual = int(codes[0]) if len(codes) == 1 and re.fullmatch(r"-?\d{1,10}", codes[0]) else None
         yield Observation(name.partition("[")[0], name, status,
-                          xml.cite(testcase=index), keys, reason)
+                          xml.cite(testcase=index), keys, reason, actual)
 
 
 def _junit(xml, logs, meta, run):

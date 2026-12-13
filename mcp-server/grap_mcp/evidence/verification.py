@@ -34,6 +34,7 @@ class Verification:
         if len({(a.project, a.revision) for a in files}) != 1:
             raise ValueError("verification requires exactly one project and revision")
         self.graph = graph
+        self.artifacts = {a.path: a for a in files}
         self.revision = files[0].revision
         self.project = files[0].project
         self.test_digests = {a.path: a.sha256 for a in files if a.kind == "test_definition"}

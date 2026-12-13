@@ -8,6 +8,7 @@ mod errors;
 mod indexed_graph;
 mod lifecycle;
 mod retrieval;
+mod rust_evidence;
 mod sharded_graph;
 mod wire;
 
@@ -40,6 +41,7 @@ fn pygrap(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<lifecycle::RetentionReport>()?;
 
     m.add_function(wrap_pyfunction!(version, m)?)?;
+    m.add_function(wrap_pyfunction!(rust_evidence::rust_evidence, m)?)?;
 
     // Register wire submodule
     wire::register(m)?;

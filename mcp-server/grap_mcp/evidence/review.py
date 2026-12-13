@@ -1,4 +1,4 @@
-"""Offline reviews for assessment and discovery. No scripts, remote assets or raw logs."""
+"""Offline evidence reviews. No scripts, remote assets or raw logs."""
 
 from __future__ import annotations
 
@@ -226,3 +226,110 @@ condition, which can itself require rejection. An observed input alone proves no
     yield """<footer>Missing means absent from decoded, linked fixtures in this revision.
 Unmapped inputs require manual association. The JSON report includes source hashes and offsets.
 </footer></main></body></html>"""
+
+
+_COMPARISON_STYLE = """
+tr.conflict{background:#ffebe5;color:#8f2f17}tr.hole{background:#fff3dc}
+.callout{background:#edf5f5;border-radius:6px;padding:12px 15px;margin-top:12px}
+.callout p{margin:2px 0}
+.scroll{overflow-x:auto}table{min-width:670px}td{vertical-align:top}
+#compact:checked~details tr.secondary{display:none}
+strong.alert{color:#a03920}
+"""
+
+
+def _comparison_input(p):
+    kind = ("conflict" if p["conflicts"] else "hole" if p["failed_test"] or not p["tests"]
+            else "" if p["probe"] else "secondary")
+    yield f'<tr class="{kind}"><td>{p["value"]}</td><td>{p["expected"] or "Unspecified"}</td>'
+    yield f'<td>{"Allows" if p["entry"] == "accept" else "Rejects"}</td><td>'
+    assertions = []
+    for t in p["tests"]:
+        url = t["source"].get("url")
+        assertions.append(_link(url, f'{t["code"]} L{t["assertion_line"]}', t["assertion_line"])
+                          + " · " + _link(url, f'config L{t["config_line"]}', t["config_line"]))
+    yield "<br>".join(assertions) or "No bound case"
+    yield "</td><td>"
+    calls = [_link(t["source"].get("url"), f'L{t["source"]["line"]}', t["source"]["line"])
+             for t in p["rust_tests"]]
+    yield ", ".join(calls) or "—"
+    yield "</td><td>"
+    runs = []
+    for obs in p["observations"]:
+        label = f'{obs["count"]} {obs["status"]} · {obs["origin"]}'
+        if obs["link"] == "link_mismatch":
+            label += " · link mismatch"
+        if obs["return_code"] is not None:
+            label += f' · code {obs["return_code"]}'
+            label += f' ({obs["actual"]["name"]})' if obs["actual"] else " (unused)"
+        runs.append(_link(obs["url"], label))
+    yield "<br>".join(runs) or "—"
+    yield "</td></tr>"
+    if p["conflicts"]:
+        labels = {"requirement": "the requirement", "entry_guard": "the Rust guard",
+                  "assertion": "the test assertion", "recorded": "the recorded outcome"}
+        pairs = []
+        for conflict in p["conflicts"]:
+            if conflict.startswith("opposing_"):
+                pairs.append("Test assertions disagree." if conflict == "opposing_assertion"
+                             else "Recorded outcomes disagree.")
+            else:
+                left, right = conflict.split("_vs_")
+                pairs.append(f"{labels[left].capitalize()} disagrees with {labels[right]}.")
+        yield f'<tr class="conflict"><td colspan="6">Review {p["value"]} &nbsp; · &nbsp; {" ".join(pairs)}</td></tr>'
+
+
+def render_comparisons(data):
+    stats = data["summary"]
+    title = escape(data["project"]) + " / Contradiction review"
+    scope = f'run {data["run_id"]}' if data["run_id"] is not None else "all runs"
+    yield f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>{title}</title><style>{_STYLE}{_DISCOVERY_STYLE}{_COMPARISON_STYLE}</style></head>
+<body><main><header><div class="kicker">grap &nbsp; / &nbsp; Cross-check</div><h1>{title}</h1>
+<p class="mono">{escape(data["revision"])} &nbsp; · &nbsp; {scope}</p>
+<p>Each row compares a single configuration value. A Rust guard can allow entry even if a later
+operation fails. A Rust test call shows source intent. Only the run column reports execution.</p>
+</header><div class="stats">
+<div><strong>{stats["compared"]} / {stats["compared"] + stats["abstained"]}</strong>Requirements compared</div>
+<div><strong>{stats["values"]}</strong>Values checked</div>
+<div><strong class="alert">{stats["conflicts"]}</strong>Conflicting values</div>
+<div><strong>{stats["executed"]}</strong>Direct results</div>
+<div><strong>{stats["recorded"]}</strong>Decoded return codes</div></div>
+<input id="compact" type="checkbox" checked> <label for="compact">Focus on boundaries, conflicts and gaps</label>"""
+    if not stats["recorded"]:
+        yield "<p>No direct return codes could be decoded. A test status alone cannot identify the program’s response.</p>"
+    for row in sorted(data["comparisons"], key=lambda r: not any(p["conflicts"] for p in r["inputs"])):
+        guard = row["guard"]
+        source = row["source"]
+        url = guard["source"].get("url")
+        name = f'{guard["owner"]}::{guard["method"]}'
+        clauses = []
+        for op, limit, line in guard["atoms"]:
+            desc = (f'{guard["argument"]}.is_power_of_two()' if op == "power_of_two" else
+                    f'{guard["argument"]} {op} {limit}')
+            clauses.append(_link(url, desc, line) if line else escape(desc))
+        total = sum(bool(p["conflicts"]) for p in row["inputs"])
+        label = "1 conflicting value" if total == 1 else f"{total} conflicting values"
+        yield f'<details open><summary><span>{label}</span>{escape(row["title"])}</summary><section>'
+        yield _link(source.get("url"), row["id"], source["line"])
+        yield f'<p>{escape(row["text"])}</p><div class="callout">'
+        yield _link(url, f'{name} · L{guard["assert_line"]}', guard["assert_line"])
+        yield f'<p class="mono">{" &amp;&amp; ".join(clauses)}</p></div>'
+        yield """<div class="scroll"><table><thead><tr><th>Value</th><th>Requirement</th>
+<th>Rust guard</th><th>Pytest assertion</th><th>Rust test calls</th><th>Run results</th></tr></thead><tbody>"""
+        for p in sorted(row["inputs"], key=lambda p: not p["conflicts"]):
+            yield from _comparison_input(p)
+        yield "</tbody></table></div>"
+        if row["unbound_tests"] or row["outside_domain"]:
+            yield f'<p>{len(row["unbound_tests"])} unbound test families · {len(row["outside_domain"])} out-of-domain values</p>'
+        yield "</section></details>"
+    if data["abstentions"] or data["parse_errors"]:
+        yield f'<details><summary>Outside this comparison · Requirements skipped {stats["abstained"]} · Rust parse errors {len(data["parse_errors"])}</summary><section>'
+        for entry in data["parse_errors"] + data["abstentions"]:
+            yield f'<p>{escape(entry.get("id", entry["source"]["path"]))} · {escape(entry["reason"])}</p>'
+        yield "</section></details>"
+    yield """<footer>Red marks a possible disagreement. Amber marks an unbound value or a failed test.
+Unspecified means the rule gives no outcome for that input. Agreement on sampled values does not
+establish conformance. See the JSON report for file hashes and observation locations.</footer></main></body></html>"""

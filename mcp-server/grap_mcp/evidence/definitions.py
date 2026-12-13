@@ -126,6 +126,51 @@ class Definition:
     expected_return_code: str | None
     parameters: dict
     assertions: tuple[int, ...]
+    oracle: dict | None = None
+
+
+def _literal_dict(node):
+    """Reject duplicate keys, computed keys and unpacking."""
+    if not isinstance(node, ast.Dict):
+        return {}
+    items = {}
+    for key, value in zip(node.keys, node.values):
+        if not isinstance(key, ast.Constant) or not isinstance(key.value, str) or key.value in items:
+            return {}
+        items[key.value] = value
+    return items
+
+
+def _body(fn):
+    return fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+
+
+def _oracle(methods, fn, params, codes):
+    """Bind the configured argument and the direct assertion independently.
+
+    A parameterized fixture on the same class does not prove which input the
+    test configures. Follow only a direct, unmodified runtime field binding.
+    """
+    if not params or len(codes) != 1 or "test_config" not in methods:
+        return None
+    config = methods["test_config"][1]
+    statements = _body(config)
+    if (len(statements) != 1 or not isinstance(statements[0], ast.Return)
+            or not any(isinstance(d, ast.Call) and ast.unparse(d.func) == "pytest.fixture"
+                       for d in config.decorator_list)):
+        return None
+    fixture = next(iter(params.values()))["fixture"]
+    if fixture not in {a.arg for a in config.args.args} or "results" not in {a.arg for a in fn.args.args}:
+        return None
+    runtime = _literal_dict(_literal_dict(statements[0].value).get("runtime"))
+    fields = [k for k, v in runtime.items() if isinstance(v, ast.Name) and v.id == fixture]
+    body = _body(fn)
+    if len(fields) != 1 or not body or not isinstance(body[0], ast.Assert):
+        return None
+    if ast.unparse(body[0].test) != f"results.return_code == ResultCode.{codes[0]}":
+        return None
+    return dict(fixture=fixture, field=fields[0], config_line=statements[0].lineno,
+                code=codes[0], assertion_line=body[0].lineno)
 
 
 def _assertions(fn):
@@ -183,5 +228,5 @@ def definitions(files: list[Artifact]) -> dict[str, Definition]:
                         source = file.cite(line=kw.lineno, declared_by=owner.name, class_line=cls.lineno)
                         found[family] = Definition(family, keys, source,
                                                    codes[0] if len(codes) == 1 else None, params,
-                                                   tuple(_assertions(fn)))
+                                                   tuple(_assertions(fn)), _oracle(methods, fn, params, codes))
     return found

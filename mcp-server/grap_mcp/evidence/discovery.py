@@ -33,6 +33,15 @@ _COMPARE = re.compile(
     rf"(?P<op>{_OPERATORS})\s*(?P<number>{_NUMBER})(?:\s*(?P<unit>{_UNIT}))?(?![\w%]|\.\d|,\d)", re.I)
 
 
+def matches_name(name, requirement):
+    """A lexical cross-check on a link, never sufficient to establish one."""
+    def words(text):
+        return {word.removesuffix("s") for word in re.findall("[a-z0-9]+", text.lower())}
+
+    terms = words(name)
+    return bool(terms) and terms <= words(requirement["title"] + " " + requirement["text"])
+
+
 def _bounds(sentence):
     """Emit the literal relation and probes, never an inferred pass/fail oracle."""
     for match in sorted([*_RANGE.finditer(sentence), *_COMPARE.finditer(sentence)], key=lambda m: m.start()):
@@ -79,6 +88,8 @@ def _bounds(sentence):
             return ". ".join(notes)
 
         yield dict(expression=sentence[start:end], unit=match["unit"], step=format(step, "f"),
+                   limits=[format(n, "f") for n in limits],
+                   relation={ge: ">=", le: "<=", gt: ">", lt: "<", None: "range"}[op],
                    kind="range" if op is None else "power_or_lower_bound" if power else "comparison",
                    probes=[dict(value=format(n, "f"), matches=matches(n), reason=explain(n))
                            for n in sorted(probes)])

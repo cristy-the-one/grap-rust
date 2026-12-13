@@ -24,6 +24,11 @@ The [discovery guide](docs/evidence.md#discover-candidate-checks) shows how to
 review guard combinations, probe numeric limits and compare inputs with test runs.
 The plain text example needs only Python 3.11 or newer.
 
+**Find disagreements** with the [contradiction review](docs/evidence.md#look-for-contradictions).
+Compare a requirement's numeric rule with a Rust setter, a pytest assertion
+and any recorded outcome at the same input. Inspect the specific values and
+source lines behind each finding.
+
 ## Architecture and project history
 
 Its architecture starts with [`core_graph_design.md`](./core_graph_design.md).
