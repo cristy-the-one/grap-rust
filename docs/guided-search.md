@@ -6,6 +6,10 @@ the warning come on early in the next period. [Grap's explorer](../scripts/explo
 can find this failure without a fault switch, reduce it to six calls and save
 those calls for retesting.
 
+For a Cargo library, the [state machine workflow](state-machines.md) accepts
+other event names, states, delays and expected results. It searches legal
+histories for a shorter reproduction and checks the result in a fresh build.
+
 [Build pygrap from this checkout](instrumentation.md#build-the-python-extension)
 first. The Rust parser now reports borrowed receivers and literal switches.
 Use PowerShell from the repository root and choose a **new output directory**

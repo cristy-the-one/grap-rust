@@ -15,6 +15,10 @@ You choose which law expresses the requirement. Grap checks the declared
 links and generates cases. It cannot infer the intended semantics from a
 sentence or prove that a passing sample covers every input.
 
+For requirements that depend on earlier events or elapsed time, use the
+[`state_machine` law](state-machines.md). It checks intermediate outputs
+and can export a smaller test after a repeatable failure.
+
 ## Try it on Grap
 
 [Build the Python extension](instrumentation.md#build-the-python-extension)
@@ -125,7 +129,7 @@ Monotonicity checks adjacent pairs of sorted distinct inputs. These three
 rules use one public, deterministic `i32 -> i32` function in a conventional
 library module. A missing export or incompatible signature fails the build.
 
-Only the listed rule kinds and their exact fields are accepted. Use unique
+Only the documented rule kinds and their exact fields are accepted. Use unique
 lowercase law IDs beginning with a letter, up to 48 characters including
 digits and underscores. Lists must be nonempty and contain distinct values.
 The limit is 32 laws and 512 cases total. The rules contain no Rust snippets.

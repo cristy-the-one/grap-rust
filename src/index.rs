@@ -1754,8 +1754,17 @@ impl IndexedKnowledgeGraph {
         // Save the graph part
         self.graph.save_to_disk(&dir.join("graph"))?;
 
-        // Save the text index
-        self.text_index.save_to_dir(&dir.join("text_index"))?;
+        // A manifest authorizes loading postings for this snapshot. Retire
+        // the previous one even when the new backend writes no files. The
+        // disk backend publishes a fresh manifest, while memory indexes are
+        // reconstructed from the live blobs by both loaders.
+        let text_dir = dir.join("text_index");
+        match std::fs::remove_file(text_dir.join("manifest.json")) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        self.text_index.save_to_dir(&text_dir)?;
 
         // Save the vector index (HNSW or brute-force)
         if let Some(vidx) = &self.vector_index {

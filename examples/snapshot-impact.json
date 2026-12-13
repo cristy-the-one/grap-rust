@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "project": "grap",
+  "requirements": [
+    {
+      "id": "SNAPSHOT-SEARCH",
+      "claim": "Reopening a saved graph must search the latest live text, even when the previous save used a different text backend.",
+      "functions": [
+        "src/index.rs::IndexedKnowledgeGraph::save_to_dir",
+        "src/index.rs::IndexedKnowledgeGraph::load_from_dir"
+      ],
+      "tests": [
+        "text_backend_contract::memory_backed_graph_is_searchable_after_portable_and_mmap_reload",
+        "text_backend_contract::disk_scores_are_invariant_under_flush_merge_delete_and_reload"
+      ]
+    }
+  ]
+}

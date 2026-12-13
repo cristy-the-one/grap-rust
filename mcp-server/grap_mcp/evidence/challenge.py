@@ -4,41 +4,17 @@ from __future__ import annotations
 
 from collections import defaultdict
 import json
-import re
 
 import pygrap
 
 from .cargo_impact import ImpactGraph, load_links
-from .cargo_laws import SOURCE, TARGET, compile_laws
+from .cargo_laws import SOURCE, TARGET, compile_laws, write_suite
 from .cargo_project import digest
 from .cargo_runner import run_original
 from .impact_archive import read_campaign
 from .impact_campaign import campaign, save
-
-
-def _outcome(law, pair):
-    if not pair:
-        return "incomplete"
-    trials = pair["trials"]
-    law["logs"] = [t["log"] for t in trials if "log" in t]
-    if pair["state"] == "passed":
-        return "passed"
-    if len(trials) != 2 or not all(t["state"] == "assertion" and not t["hits"] for t in trials):
-        return "incomplete"
-    first, second = trials
-    if any(first[k] != second[k] for k in ("line", "column", "message")):
-        return "incomplete"
-    # The runner caps the diagnostic at 300 characters. A matching prefix
-    # alone cannot establish that two observations agree.
-    if len(first["message"]) >= 300:
-        return "incomplete"
-    marker = re.fullmatch(r"case ([1-9][0-9]*): (.+)", first["message"])
-    if not marker or int(marker[1]) > len(law["cases"]):
-        return "incomplete"
-    number = int(marker[1])
-    law["witness"] = dict(number=number, inputs=law["cases"][number - 1], line=first["line"],
-                          column=first["column"], observed=marker[2])
-    return "counterexample"
+from .law_verdict import outcome as _outcome
+from .state_reduction import reduce_failures
 
 
 def _measure(report, generated):
@@ -73,6 +49,17 @@ def _record(result, nodes, folder):
             witness = graph.add_node(json.dumps(example["inputs"], sort_keys=True), "Counterexample")
             graph.add_edge(node, witness, 1.0, {"role": "violated_by", "observation": example["observed"],
                                               "line": example["line"]})
+            reduced = law.get("reduction")
+            if reduced and reduced["confirmed"]:
+                trace = reduced["node"] = graph.add_node(key, "RegressionTrace")
+                graph.add_edge(witness, trace, 1.0, {"role": "reproduced_by", "status": reduced["status"]})
+                previous = trace
+                for i, event in enumerate(reduced["steps"], 1):
+                    step = graph.add_node(event["event"], "EventStep")
+                    graph.add_edge(previous, step, 1.0, {"role": "first" if i == 1 else "next",
+                                                        "us": str(event["us"]), "state": event["from"],
+                                                        "expected": event["expect"]})
+                    previous = step
     for row in result["measurements"]:
         for detection in row["detections"]:
             node = result["laws"][detection["law"]]["node"]
@@ -108,8 +95,11 @@ def _status(result, report, generated, checks):
     return "passed", 0
 
 
-def challenge(project, profile, rules, folder, *, run=False, mutate=(), template=None, limit=16, timeout=10):
+def challenge(project, profile, rules, folder, *, run=False, mutate=(), template=None, limit=16, timeout=10,
+              shrink_limit=32):
     """Build a test-only candidate and keep its observations separate from injected edits."""
+    if type(shrink_limit) is not int or not 1 <= shrink_limit <= 512:
+        raise ValueError("shrink limit must be between 1 and 512")
     links, profile_ref = load_links(project, profile)
     laws, law_ref, rust = compile_laws(project, links, rules)
     generated = {law["test"]: key for key, law in laws.items()}
@@ -140,8 +130,7 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
                   state="preview", exit_code=0)
 
     folder.mkdir(parents=True, exist_ok=False)
-    (folder / "tests").mkdir()
-    (folder / SOURCE).write_bytes(candidate.files[SOURCE])
+    write_suite(folder, project, laws, candidate.files[SOURCE])
     full = dict(version=1, project=project.package, requirements=list(links.values()))
     save(folder / "profile.json", full)
     evidence = folder / "evidence"
@@ -169,5 +158,7 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
     if run:
         result["evidence_sha256"] = digest((evidence / "report.json").read_bytes())
         result["state"], result["exit_code"] = _status(result, report, generated, checks)
+        if result["state"] == "counterexample":
+            reduce_failures(project, links, result, folder, timeout, shrink_limit, report["lock_sha256"])
     _record(result, nodes, evidence / "graph")
     return result

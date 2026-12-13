@@ -59,6 +59,12 @@ when the inputs are rearranged. The first run exposed a real search error.
 Three tied candidates could return the wrong winner on a one-result page.
 The same workflow checks integer limits on a Rust library with an empty test list.
 
+**Reduce a stateful failure to a replayable test** with the
+[state machine guide](docs/state-machines.md). Start with a timer that warns
+early after a restart. Then try the model that exposed a stale text index
+in Grap. A four-event replay showed how a graph containing `beta` could
+return a hit for `alpha` instead.
+
 The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
 including ranking changes and the limits of sharded text scoring.
 

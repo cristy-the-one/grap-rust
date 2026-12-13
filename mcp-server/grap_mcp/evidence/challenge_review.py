@@ -15,6 +15,13 @@ pre{background:#112e40;color:#eff8ff;padding:16px;border-radius:8px;white-space:
 article{background:white;padding:11px 18px;border-radius:4px}article.ok{margin:8px 0}
 section p{margin:4px 0 10px}section article{padding:2px 14px;margin-bottom:8px}
 .logs{font-size:14px;color:#49616d}.logs a{margin-left:14px;white-space:nowrap}footer{margin-top:24px}
+.timeline{overflow-x:auto;margin:10px 0 15px}
+.timeline table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.timeline td,.timeline th{padding:9px 12px;text-align:left;border-bottom:1px solid #e1eaef;white-space:nowrap}
+.timeline th{background:#e8f1f5;color:#244a5e;font-size:13px}
+.mismatch{background:#fff1df;color:#8f390a;font-weight:650}
+.history{padding:14px 18px}.history p:last-child{margin-bottom:0}
+.history code{color:#244a5e}
 """
 
 
@@ -23,16 +30,78 @@ def _logs(label, links):
     return f'<p class="logs">{escape(label)}{runs}</p>'
 
 
+def _timeline(steps, labels, failure=None, passed=False):
+    def value(number):
+        label = labels.get(str(number))
+        return f"{escape(label)} ({number})" if label else str(number)
+
+    yield ('<div class="timeline"><table><thead><tr><th>Step</th><th>Time (µs)</th><th>State</th>'
+           '<th>Event</th><th>Expected next state</th><th>Expected</th><th>Observed</th></tr></thead><tbody>')
+    for i, step in enumerate(steps, 1):
+        wrong = failure and i == failure["step"]
+        observed = "—"
+        if wrong:
+            observed = failure["actual"]
+        elif passed or (failure and i < failure["step"]):
+            observed = step["expect"]
+        yield (f'<tr class="{"mismatch" if wrong else ""}"><td>{i}</td><td>{step["us"]}</td>'
+               f'<td>{escape(step["from"])}</td><td><code>{escape(step["event"])}</code></td>'
+               f'<td>{escape(step["to"])}</td><td>{value(step["expect"])}</td><td>{value(observed)}</td></tr>')
+    yield '</tbody></table></div>'
+
+
+def _machine(law, example):
+    model = law["model"]
+    labels = model.get("observations", {})
+    if "path" in law["driver"]:
+        yield f'<p><a href="{escape(law["driver"]["path"])}">Rust event driver</a></p>'
+    if "replay" in model:
+        yield '<h3>Focused replay</h3>'
+        yield from _timeline(law["cases"][0]["steps"], labels, example and example["failure"], law["state"] == "passed")
+    else:
+        yield (f'<p class="sub">{len(model["transitions"])} transitions · Depth {model["depth"]} · '
+               f'{law["prefixes"]} legal nonempty prefixes</p>')
+    if reduced := law.get("reduction"):
+        label = {"shortest": "Shortest reproducer in this model", "bounded": "Confirmed, minimality unresolved",
+                 "unconfirmed": "Replay unconfirmed"}[reduced["status"]]
+        size = len(reduced["steps"])
+        yield (f'<h3>{label} · {reduced["original"]} → {size} events</h3>'
+               f'<p>Ruled out {reduced["ruled_out"]} of {reduced["shorter"]} shorter histories '
+               'ending at the same transition.</p>')
+        failure = dict(example["failure"], step=size) if reduced["confirmed"] else None
+        yield from _timeline(reduced["steps"], labels, failure)
+        yield _logs("Focused replay", ["reduction/confirmation/" + log for log in reduced["confirmation"]["logs"]])
+        yield (f'<details><summary>Reduction trials · {len(reduced["attempts"])} of {reduced["available"]}'
+               '</summary><div class="history">')
+        for attempt in reduced["attempts"]:
+            events = " → ".join(f'{escape(s["event"])}@{s["us"]}' for s in attempt["inputs"]["steps"])
+            yield f'<p><code>{events}</code></p>'
+            yield _logs(attempt["state"].capitalize(), ["reduction/trials/" + log for log in attempt["logs"]])
+        yield '</div></details>'
+    if example and "replay" not in model:
+        yield f'<details><summary>Original history · Case {example["number"]}</summary>'
+        yield from _timeline(example["inputs"]["steps"], labels, example["failure"])
+        yield '</details>'
+    elif not example and "replay" not in model:
+        yield '<details><summary>Example history</summary>'
+        yield from _timeline(law["cases"][0]["steps"], labels, passed=law["state"] == "passed")
+        yield '</details>'
+
+
 def _law(key, law, claim):
     state = law["state"]
     status = "Passed twice" if state == "passed" else state.capitalize()
     example = law.get("witness")
-    yield (f'<details class="{"done" if state == "passed" else ""}"{" open" if example else ""}>'
-           f'<summary><span>{status}</span>{escape(key)} · {len(law["cases"])} cases</summary><section>'
+    expanded = example or "model" in law
+    yield (f'<details class="{"done" if state == "passed" else ""}"{" open" if expanded else ""}>'
+           f'<summary><span>{status}</span>{escape(key)} · {len(law["cases"])} '
+           f'{"case" if len(law["cases"]) == 1 else "cases"}</summary><section>'
            f'<small>{escape(law["requirement"])} · {escape(law["kind"])}</small>'
            f'<h3>{escape(law["description"])}</h3><p>{escape(claim)}</p>'
            f'<p class="sub"><code>{escape(law["function"])}</code></p>')
-    if example:
+    if law["kind"] == "state_machine":
+        yield from _machine(law, example)
+    elif example:
         inputs = json.dumps(example["inputs"], sort_keys=True)
         yield (f'<article><b>Case {example["number"]} · Reproduced twice</b>'
                f'<pre>{escape(inputs)}</pre><p><code>{escape(example["observed"])}</code></p>'
@@ -63,11 +132,17 @@ def render_challenge(data):
         "gaps": ("Some edits went undetected", "All laws passed twice on the original build."),
     }[data["state"]]
     laws, rows = data["laws"], data["measurements"]
-    stats = [(len(laws), "Generated tests"), (sum(len(l["cases"]) for l in laws.values()), "Planned cases")]
+    cases = sum(len(law["cases"]) for law in laws.values())
+    stats = [(len(laws), "Generated test" if len(laws) == 1 else "Generated tests"),
+             (cases, "Planned case" if cases == 1 else "Planned cases")]
     if "existing" in data:
         prior = data["existing"]
-        stats.append((f'{sum(s == "passed" for s in prior.values())} / {len(prior)}', "Earlier tests passed"))
-        stats.append((sum("witness" in l for l in laws.values()), "Counterexamples"))
+        if prior:
+            stats.append((f'{sum(s == "passed" for s in prior.values())} / {len(prior)}', "Earlier tests passed"))
+        else:
+            stats.append((0, "Earlier linked tests"))
+        failures = sum("witness" in law for law in laws.values())
+        stats.append((failures, "Counterexample" if failures == 1 else "Counterexamples"))
     if rows:
         stats.append((sum(r["state"] in ("first", "additional") for r in rows), "New detections"))
     body = [f"""<!doctype html><html lang="en"><meta charset="utf-8">
@@ -77,7 +152,11 @@ def render_challenge(data):
 <div class="kicker">Grap · Executable laws · {escape(data["project"])}</div>
 <h1>{title}</h1><p>{summary}</p></header><div class="stats">"""]
     body.extend(f'<div><strong>{count}</strong>{label}</div>' for count, label in stats)
-    body.append(f'</div><nav><a href="{escape(data["source"])}">Generated Rust</a>'
+    body.append('</div><nav>')
+    if regression := data.get("regression"):
+        body.append(f'<a href="{escape(regression["rules"])}">Replay laws</a>'
+                    f'<a href="{escape(regression["source"])}">Focused Rust test</a>')
+    body.append(f'<a href="{escape(data["source"])}">Generated Rust</a>'
                 '<a href="profile.json">Updated profile</a><a href="challenge.json">Full report</a>')
     if "impact" in data:
         body.append('<a href="evidence/review.html">Mutation evidence</a>')

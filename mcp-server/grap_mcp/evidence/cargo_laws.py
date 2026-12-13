@@ -8,6 +8,7 @@ from math import prod
 import re
 
 from .replay import _document, _fields, _text
+from .state_machine import compile_machine, rust_body
 
 
 TARGET = "grap_laws"
@@ -337,13 +338,30 @@ _BUILTINS = {
 }
 
 
+def rust_source(package, tests):
+    header = [f"use {package.replace('-', '_')} as lib;\n"] if any("lib::" in body for _, body in tests) else []
+    functions = [f"#[test]\nfn {name}() {{\n{body}}}\n" for name, body in tests]
+    return "\n".join(header + functions).encode()
+
+
+def write_suite(folder, project, laws, rust):
+    """Keep the exact test adapters alongside the generated Rust in each saved suite."""
+    (folder / "tests").mkdir(parents=True)
+    (folder / SOURCE).write_bytes(rust)
+    paths = {law["driver"]["path"] for law in laws.values() if "path" in law.get("driver", {})}
+    for path in paths:
+        target = folder / path
+        target.parent.mkdir(exist_ok=True)
+        target.write_bytes(project.files[path])
+
+
 def compile_laws(project, links, path):
     doc, source = _document(path, "laws")
     if doc["project"] != project.package or not _IDENT.fullmatch(project.package.replace("-", "_")):
         raise ValueError("expected the current Cargo package and a conventional crate name")
     if not isinstance(doc["laws"], list) or not 1 <= len(doc["laws"]) <= 32:
         raise ValueError("expected 1 to 32 laws")
-    laws, rust, total = {}, [f"use {project.package.replace('-', '_')} as lib;\n"], 0
+    laws, rust, total = {}, [], 0
     for rule in doc["laws"]:
         if not isinstance(rule, dict):
             raise ValueError("expected a law object")
@@ -355,6 +373,7 @@ def compile_laws(project, links, path):
         if req not in links:
             raise ValueError(f"unknown requirement {req}")
         functions = links[req]["functions"]
+        metadata = {}
         if kind in _BUILTINS:
             function, generate = _BUILTINS[kind]
             if function not in functions:
@@ -365,12 +384,18 @@ def compile_laws(project, links, path):
                 raise ValueError(f"{req} must name one public i32 function")
             function, = functions
             description, cases, code = _integer(rule, function)
+        elif kind == "state_machine":
+            function = ", ".join(functions)
+            cases, metadata = compile_machine(project, functions, rule)
+            description = "Each legal event must return the value specified by its transition."
+            code = rust_body(metadata["driver"], cases)
         else:
             raise ValueError(f"unsupported law kind {kind}")
         total += len(cases)
         if total > MAX_CASES:
             raise ValueError(f"at most {MAX_CASES} cases across all laws")
         test = f"{TARGET}::law_{key}"
-        laws[key] = dict(requirement=req, kind=kind, description=description, function=function, test=test, cases=cases)
-        rust.append(f"#[test]\nfn law_{key}() {{\n{code}}}\n")
-    return laws, source, "\n".join(rust).encode()
+        laws[key] = dict(requirement=req, kind=kind, description=description, function=function, test=test,
+                         cases=cases, **metadata)
+        rust.append((f"law_{key}", code))
+    return laws, source, rust_source(project.package, rust)

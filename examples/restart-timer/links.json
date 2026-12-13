@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "project": "timer",
+  "requirements": [
+    {
+      "id": "TIMER",
+      "claim": "While armed, warn after 100 microseconds without a pulse. Each arm starts a fresh interval.",
+      "functions": ["src/lib.rs::Timer::step"],
+      "tests": []
+    }
+  ]
+}

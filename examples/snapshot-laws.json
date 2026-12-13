@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "project": "grap",
+  "laws": [
+    {
+      "id": "snapshot_visibility",
+      "requirement": "SNAPSHOT-SEARCH",
+      "kind": "state_machine",
+      "driver": "snapshot",
+      "observations": {"1": "alpha", "2": "beta", "3": "both terms"},
+      "initial": "empty",
+      "terminal": ["done"],
+      "depth": 6,
+      "transitions": [
+        {"from": "empty", "event": "save_disk", "to": "disk", "expect": 0},
+        {"from": "empty", "event": "save_memory", "to": "memory", "expect": 0},
+        {"from": "disk", "event": "save_disk", "to": "disk", "expect": 0},
+        {"from": "disk", "event": "save_memory", "to": "memory", "expect": 0},
+        {"from": "memory", "event": "save_disk", "to": "disk", "expect": 0},
+        {"from": "memory", "event": "save_memory", "to": "memory", "expect": 0},
+        {"from": "disk", "event": "open", "to": "opened_disk", "expect": 1},
+        {"from": "memory", "event": "open", "to": "opened_memory", "expect": 2},
+        {"from": "opened_disk", "event": "search", "to": "done", "expect": 1},
+        {"from": "opened_memory", "event": "search", "to": "done", "expect": 2}
+      ]
+    }
+  ]
+}

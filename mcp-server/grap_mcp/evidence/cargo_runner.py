@@ -34,9 +34,14 @@ def instrument(project, plan, template):
         path, left, right = edit["path"], edit["start"], edit["end"]
         if project.files[path][left:right] != edit["before"].encode():
             raise ValueError("edit no longer matches source")
+        # A nested left operand can start the enclosing switch's else block.
+        # Rust parses a bare block there as a statement before e.g. >=.
+        nested_left = bool(inserts[path][left])
         prefix = f'{{ if crate::__grap_impact::visit({edit["id"]}) {{ {edit["after"]} }} else {{ '
+        if nested_left:
+            prefix = "(" + prefix
         inserts[path][left].append(prefix.encode())
-        inserts[path][right].insert(0, b" } }")
+        inserts[path][right].insert(0, b" } })" if nested_left else b" } }")
     changed = {}
     for path, additions in inserts.items():
         raw = project.files[path]

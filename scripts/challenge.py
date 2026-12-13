@@ -27,6 +27,8 @@ def main(argv=None):
     parser.add_argument("--mutate", action="append", default=[], metavar="FUNCTION",
                         help="also measure detections on edits in src/file.rs::function (repeatable)")
     parser.add_argument("--limit", type=int, default=16, help="maximum number of edits")
+    parser.add_argument("--shrink-limit", type=int, default=32,
+                        help="maximum shorter histories to try per failing state machine (1-512)")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per test execution")
     parser.add_argument("--json", action="store_true", help="print the complete challenge report")
     args = parser.parse_args(argv)
@@ -37,7 +39,8 @@ def main(argv=None):
         if args.run and args.mutate:
             template = (HERE / "templates" / "impact_runtime.rs").read_text("utf-8")
         result = challenge(CargoProject(args.project), args.profile, args.laws, args.out, run=args.run,
-                           mutate=args.mutate, template=template, limit=args.limit, timeout=args.timeout)
+                           mutate=args.mutate, template=template, limit=args.limit, timeout=args.timeout,
+                           shrink_limit=args.shrink_limit)
         save(args.out / "challenge.json", result)
         with (args.out / "review.html").open("x", encoding="utf-8", newline="") as file:
             file.write(render_challenge(result))
@@ -50,8 +53,14 @@ def main(argv=None):
         for key, law in result["laws"].items():
             print(f'  {key}  {len(law["cases"])} planned cases  {law["state"]}')
             if example := law.get("witness"):
-                print(f'    Case {example["number"]}  {example["inputs"]}')
-                print(f'    {example["observed"]}')
+                print(f'    Case {example["number"]}  {example["observed"]}')
+                if "failure" not in example:
+                    print(f'    {example["inputs"]}')
+            if reduced := law.get("reduction"):
+                print(f'    {reduced["status"]}  {reduced["original"]} to {len(reduced["steps"])} events')
+                print("    " + " -> ".join(f'{s["event"]}@{s["us"]}' for s in reduced["steps"]))
+        if "regression" in result:
+            print(f'Replay laws  {args.out / result["regression"]["rules"]}')
         if rows := result["measurements"]:
             for name in ("first", "additional", "shared", "existing", "missed"):
                 print(f'  {name}  {sum(r["state"] == name for r in rows)}')
