@@ -6,6 +6,10 @@ an output that did change. [The mutation runner](../scripts/mutate.py) compares
 fresh recordings of a controller with recordings from copies containing one
 source edit each.
 
+For multi-file libraries with existing Rust unit and integration tests,
+see [Cargo change impact](cargo-impact.md). It uses the test assertions as
+the oracle and keeps results separate for each affected requirement.
+
 ## Try the link monitor
 
 [Rebuild pygrap from this checkout](instrumentation.md#build-the-python-extension)

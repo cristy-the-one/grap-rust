@@ -15,6 +15,8 @@ impl LinkMonitor {
         self.last_frame = None;
     }
 
+    // Only the generated histories exercise traffic. The smoke test measures startup silence.
+    #[allow(dead_code)]
     fn heartbeat(&mut self, now_us: u64) {
         if self.enabled {
             self.last_frame = Some(now_us);

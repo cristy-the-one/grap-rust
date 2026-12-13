@@ -14,8 +14,10 @@ struct Edit {
     expression: Span,
 }
 
-#[derive(Default)]
-struct Candidates(Vec<Edit>);
+struct Candidates {
+    edits: Vec<Edit>,
+    extended: bool,
+}
 
 fn self_field(expr: &Expr) -> bool {
     matches!(expr, Expr::Field(f) if matches!(&*f.base, Expr::Path(p) if p.path.is_ident("self")))
@@ -27,17 +29,35 @@ impl<'ast> Visit<'ast> for Candidates {
     fn visit_expr_const(&mut self, _: &'ast syn::ExprConst) {}
     fn visit_expr_unsafe(&mut self, _: &'ast syn::ExprUnsafe) {}
 
+    fn visit_expr_unary(&mut self, expr: &'ast syn::ExprUnary) {
+        if self.extended && matches!(expr.op, syn::UnOp::Not(_)) {
+            self.edits.push(Edit {
+                operator: "remove_negation",
+                token: expr.op.span(),
+                replacement: "",
+                expression: expr.span(),
+            });
+        }
+        visit::visit_expr_unary(self, expr);
+    }
+
     fn visit_expr_binary(&mut self, expr: &'ast syn::ExprBinary) {
         let replacement = match expr.op {
-            BinOp::Ge(_) => Some(">"),
-            BinOp::Gt(_) => Some(">="),
-            BinOp::Le(_) => Some("<"),
-            BinOp::Lt(_) => Some("<="),
+            BinOp::Ge(_) => Some(("boundary", ">")),
+            BinOp::Gt(_) => Some(("boundary", ">=")),
+            BinOp::Le(_) => Some(("boundary", "<")),
+            BinOp::Lt(_) => Some(("boundary", "<=")),
+            BinOp::Eq(_) if self.extended => Some(("equality", "!=")),
+            BinOp::Ne(_) if self.extended => Some(("equality", "==")),
+            BinOp::Add(_) if self.extended => Some(("arithmetic", "-")),
+            BinOp::Sub(_) if self.extended => Some(("arithmetic", "+")),
+            BinOp::Mul(_) if self.extended => Some(("arithmetic", "/")),
+            BinOp::Div(_) if self.extended => Some(("arithmetic", "*")),
             _ => None,
         };
-        if let Some(replacement) = replacement {
-            self.0.push(Edit {
-                operator: "boundary",
+        if let Some((operator, replacement)) = replacement {
+            self.edits.push(Edit {
+                operator,
                 token: expr.op.span(),
                 replacement,
                 expression: expr.span(),
@@ -48,7 +68,7 @@ impl<'ast> Visit<'ast> for Candidates {
 
     fn visit_expr_assign(&mut self, expr: &'ast syn::ExprAssign) {
         if self_field(&expr.left) && expr.attrs.is_empty() {
-            self.0.push(Edit {
+            self.edits.push(Edit {
                 operator: "skip_write",
                 token: expr.span(),
                 replacement: "()",
@@ -72,7 +92,7 @@ impl<'ast> Visit<'ast> for Candidates {
                 _ => None,
             };
             if let Some((operator, replacement)) = alternative {
-                self.0.push(Edit {
+                self.edits.push(Edit {
                     operator,
                     token: call.method.span(),
                     replacement,
@@ -84,11 +104,18 @@ impl<'ast> Visit<'ast> for Candidates {
     }
 }
 
-pub(super) fn candidates<'py>(py: Python<'py>, block: &Block) -> PyResult<Bound<'py, PyList>> {
-    let mut edits = Candidates::default();
+pub(crate) fn candidates<'py>(
+    py: Python<'py>,
+    block: &Block,
+    extended: bool,
+) -> PyResult<Bound<'py, PyList>> {
+    let mut edits = Candidates {
+        edits: vec![],
+        extended,
+    };
     edits.visit_block(block);
     let result = PyList::empty(py);
-    for edit in edits.0 {
+    for edit in edits.edits {
         let row = PyDict::new(py);
         let token = edit.token.byte_range();
         let expression = edit.expression.byte_range();

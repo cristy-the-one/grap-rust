@@ -1,6 +1,6 @@
-//! Byte offsets for additive edits to a Rust binary. No type resolution,
+//! Byte offsets for instrumentation and single edits. No type resolution,
 //! macro expansion, building or execution of the inspected file.
-mod mutations;
+pub(crate) mod mutations;
 mod queue;
 
 use pyo3::exceptions::PyValueError;
@@ -210,7 +210,7 @@ impl Scope {
         row.set_item("may_escape", escape.0)?;
         row.set_item("queues", queue::candidates(py, block)?)?;
         if self.mutations && supported && (self.owner.is_some() || sig.ident != "main") {
-            row.set_item("mutations", mutations::candidates(py, block)?)?;
+            row.set_item("mutations", mutations::candidates(py, block, false)?)?;
         }
         row.set_item("entry", block.brace_token.span.open().byte_range().end)?;
         row.set_item("exit", block.brace_token.span.close().byte_range().start)?;

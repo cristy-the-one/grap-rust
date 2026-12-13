@@ -9,6 +9,7 @@ import subprocess
 from .experiments import RustProgram, _digest, _load_suite, _targets
 from .replay import load_rules
 from .rust_probes import locate
+from .search import greedy_cover
 from .stimuli import Silence, Switches
 
 
@@ -131,13 +132,8 @@ def _cover(inputs, mutants):
     """Cover the mutations detected by generated inputs. Prefer shorter histories on ties."""
     detects = {i: {m["id"] for m in mutants if m["outcomes"][i]["state"] == "killed"}
                for i in range(1, len(inputs))}
-    remaining = set().union(*detects.values())
-    chosen = []
-    while remaining:
-        index = min(detects, key=lambda i: (-len(remaining & detects[i]), len(inputs[i]), i))
-        chosen.append(dict(index=index, detects=sorted(detects[index])))
-        remaining -= detects[index]
-    return chosen
+    chosen = greedy_cover(detects, lambda i: (len(inputs[i]), i))
+    return [dict(index=i, detects=sorted(detects[i])) for i in chosen]
 
 
 class Campaign:

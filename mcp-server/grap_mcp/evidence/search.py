@@ -5,6 +5,15 @@ from __future__ import annotations
 from collections import Counter
 
 
+def greedy_cover(detections, prefer):
+    """Choose cases by marginal detection gain, with deterministic tie breaking."""
+    remaining = set().union(*detections.values())
+    while remaining:
+        key = min(detections, key=lambda k: (-len(remaining & detections[k]), prefer(k)))
+        remaining -= detections[key]
+        yield key
+
+
 def _matches(trial, check, signature):
     result = trial["checks"][check]
     return result["state"] == "violated" and result["signature"] == signature

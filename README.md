@@ -37,6 +37,11 @@ The link monitor's smoke test detects three of six source changes. Generated
 histories catch two more. Compare the remaining warning change with an explicit
 post-disarm rule, then save the two histories that detect all six changes.
 
+**Trace a change across a Cargo project** with the [impact guide](docs/cargo-impact.md).
+Start at a Git change or a Rust source line. Follow callers to requirements
+and test definitions, check which paths execute, then measure which tests
+detect altered behavior. The walkthrough uses Grap's own ranking code.
+
 The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
 including ranking changes and the limits of sharded text scoring.
 

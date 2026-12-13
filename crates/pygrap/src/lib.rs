@@ -4,6 +4,7 @@
 
 use pyo3::prelude::*;
 
+mod cargo_facts;
 mod errors;
 mod indexed_graph;
 mod lifecycle;
@@ -44,6 +45,7 @@ fn pygrap(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(rust_evidence::rust_evidence, m)?)?;
     m.add_function(wrap_pyfunction!(probe_sites::probe_sites, m)?)?;
+    m.add_function(wrap_pyfunction!(cargo_facts::cargo_facts, m)?)?;
 
     // Register wire submodule
     wire::register(m)?;

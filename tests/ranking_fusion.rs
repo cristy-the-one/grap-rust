@@ -60,6 +60,35 @@ fn repeated_channel_hits_do_not_boost_a_document_or_penalize_following_ranks() {
 }
 
 #[test]
+fn fusion_scores_use_weighted_reciprocals_of_distinct_one_based_ranks() {
+    use grap::ranking::{rrf_fuse, RankedChannel};
+    use grap::NodeId;
+
+    let rows = rrf_fuse(
+        &[
+            RankedChannel {
+                name: "text",
+                weight: 2.0,
+                ranked: vec![NodeId(9), NodeId(9), NodeId(2)],
+            },
+            RankedChannel {
+                name: "vector",
+                weight: 3.0,
+                ranked: vec![NodeId(2), NodeId(9)],
+            },
+        ],
+        3.0,
+    );
+
+    // The repeated text hit consumes no rank. Check magnitudes independently of order.
+    assert_eq!(rows.len(), 2);
+    for (node, expected) in [(2, 2.0 / 5.0 + 3.0 / 4.0), (9, 2.0 / 4.0 + 3.0 / 5.0)] {
+        let row = rows.iter().find(|r| r.node == NodeId(node)).unwrap();
+        assert!((row.score - expected).abs() < 1e-12);
+    }
+}
+
+#[test]
 fn equal_fused_scores_have_stable_node_order() {
     use grap::ranking::{rrf_fuse, RankedChannel};
     use grap::NodeId;
@@ -77,11 +106,37 @@ fn equal_fused_scores_have_stable_node_order() {
     ];
     for _ in 0..32 {
         let result = rrf_fuse(&channels, 60.0);
+        assert_eq!(result.len(), 2);
         assert_eq!(result[0].score, result[1].score);
         assert_eq!(
             result.iter().map(|r| r.node).collect::<Vec<_>>(),
             vec![NodeId(2), NodeId(8)]
         );
+    }
+}
+
+#[test]
+fn pagerank_splits_outgoing_mass_and_redistributes_dangling_mass_among_live_nodes() {
+    use grap::{ranking::pagerank, KnowledgeGraph};
+
+    let mut graph = KnowledgeGraph::new();
+    let a = graph.add_node("source", None, None);
+    let removed = graph.add_node("deleted", None, None);
+    let b = graph.add_node("relay", None, None);
+    let c = graph.add_node("sink", None, None);
+    graph.add_edge(a, b, 1.0, vec![]);
+    graph.add_edge(a, c, 1.0, vec![]);
+    graph.add_edge(b, c, 1.0, vec![]);
+    assert!(graph.remove_node(removed));
+
+    // At damping 0.6 each live node starts with 0.2 to distribute.
+    // Restart plus the sink's share gives each node 0.2. A splits 0.2
+    // between B and C, and B sends all of its 0.2 to C.
+    let scores = pagerank(&graph, None, 0.6, 1);
+    assert_eq!(scores.len(), 4);
+    assert_eq!(scores[removed.0 as usize], 0.0);
+    for (node, expected) in [(a, 0.2), (b, 0.3), (c, 0.5)] {
+        assert!((scores[node.0 as usize] - expected).abs() < 1e-12);
     }
 }
 

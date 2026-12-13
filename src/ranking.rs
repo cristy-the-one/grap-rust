@@ -166,6 +166,7 @@ mod tests {
             ranked: vec![NodeId(1), NodeId(3)],
         };
         let fused = rrf_fuse(&[ch_a, ch_b], 60.0);
+        assert_eq!(fused.len(), 3);
         assert_eq!(fused[0].node, NodeId(1)); // consensus wins
         assert!(fused[0].score > fused[1].score);
     }
@@ -183,6 +184,7 @@ mod tests {
             ranked: vec![NodeId(8)],
         };
         let fused = rrf_fuse(&[strong, weak], 60.0);
+        assert_eq!(fused.len(), 2);
         assert_eq!(fused[0].node, NodeId(7));
     }
 
