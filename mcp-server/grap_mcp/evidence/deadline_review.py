@@ -2,6 +2,7 @@
 
 from html import escape
 
+from . import timed
 from .interview_review import _CSS, exclusion, label, word
 from .review import _STYLE
 
@@ -91,7 +92,8 @@ def _links(row):
             yield '<p>The original observation was inconclusive.</p>'
     for plan in row["designs"]:
         values = {e: o["cutoff"] for e, o in plan["outputs"].items() if "cutoff" in o}
-        summary = ", ".join(f"{e} {v} µs" for e, v in values.items())
+        values.update({k: v for k, _, _, v in timed.cutoffs(plan)})
+        summary = ", ".join(f"{timed.describe_axis(e, plan)} {v} µs" for e, v in values.items())
         if row["context"]["mode"] == "joint":
             summary = f'#{plan["structure"]} · {summary or plan["family"]}'
         yield (f'<div class="links"><strong>{escape(summary)}</strong>'

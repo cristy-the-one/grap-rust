@@ -131,9 +131,11 @@ with `arm@1` returning zero.
 | `silence` case 80 | 101 µs | 100 µs | 1 |
 
 A single threshold on a live clock gives at most two outputs for this
-fixed prefix. The idle response is unavailable while armed. The full
-grammar search also rejects the other supported state representations.
-A richer controller could express these three values.
+fixed prefix. The idle response is unavailable while armed. The
+other scalar families also fail. Add
+[`--expand --run`](timed.md#expand-a-saved-model-gap) to the same joint
+interview to keep these three observations and search multiple timing
+regions. The two certified structures separate on a pulse before arm.
 
 Grap removes groups of cases and tries fitting again. If
 `core.irreducible` is true, removing any one remaining history admits

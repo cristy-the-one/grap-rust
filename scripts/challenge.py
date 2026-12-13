@@ -101,7 +101,9 @@ def main(argv=None):
     parser.add_argument("--synthesize", action="store_true",
                         help="infer smaller controllers from the supplied laws and verify them with --run")
     parser.add_argument("--synthesis-limit", type=int,
-                        help="maximum implementations per method (1-8, default 2 or 8 with --adequacy)")
+                        help="maximum implementations per method (1-8, default 2 or 8 with --adequacy or --timed)")
+    parser.add_argument("--timed", action="store_true",
+                        help="include --prove and infer up to two clocks, a mode bit and multiple cutoffs")
     parser.add_argument("--prove", action="store_true",
                         help="include synthesis and require a checked invariant over every modeled history with --run")
     parser.add_argument("--proof-limit", type=int, default=4096,
@@ -125,7 +127,7 @@ def main(argv=None):
                            distinguish=args.distinguish, probe_limit=args.probe_limit,
                            generalize=args.generalize, generalize_limit=args.generalize_limit,
                            synthesize=args.synthesize, synthesis_limit=args.synthesis_limit,
-                           prove=args.prove, proof_limit=args.proof_limit,
+                           prove=args.prove, proof_limit=args.proof_limit, expanded=args.timed,
                            adequacy=args.adequacy, adequacy_depth=args.adequacy_depth)
         save(args.out / "challenge.json", result)
         with (args.out / "review.html").open("x", encoding="utf-8", newline="") as file:
@@ -161,6 +163,8 @@ def main(argv=None):
             print(f'  Synthesis  {data["function"]}  {data["state"]}  {data.get("reason", "")}'.rstrip())
             for family in data.get("families", []):
                 print(f'    {family["family"]}  {family["fits"]}/{family["tried"]} policies fit')
+            if data.get("timed", {}).get("truncated"):
+                print("    Timed search reached a limit. Additional designs may fit.")
             for plan in data["candidates"]:
                 print(f'    #{plan["rank"]}  {plan["family"]}  {plan["state"]}  {plan.get("reason", "")}'.rstrip())
                 if proof := plan.get("proof"):

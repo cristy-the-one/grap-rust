@@ -1,8 +1,10 @@
 """Minimax questions over disjoint families of certified timed controllers."""
 
+from bisect import bisect_right
 from collections import defaultdict, deque
 
 from . import adequacy_search as clocks
+from . import timed
 from .deadline_search import ranges, size
 from .induction_models import with_cutoffs
 from .state_inference import _INITIAL
@@ -43,11 +45,27 @@ def narrow(pool, question, output):
 
 def max_responses(plans):
     """Upper bound on the number of different answers to any one event."""
-    return max(len({v for plan in plans for k, v in plan["outputs"][event].items()
-                    if k in ("value", "absent", "low", "high")}) for event in plans[0]["outputs"])
+    def possible(out):
+        if out["kind"] == "regions":
+            return timed.values(out)
+        return (v for k, v in out.items() if k in ("value", "absent", "low", "high"))
+
+    return max(len({v for plan in plans for v in possible(plan["outputs"][event])})
+               for event in plans[0]["outputs"])
 
 
-def _forms(pool, event, states, values):
+def _split(plan, event, state, now, zone):
+    """Locate the sole movable boundary between the two endpoint regions."""
+    if plan["family"] != "timed":
+        return event, state
+    out = plan["outputs"][event]
+    ref, cuts, _ = timed.segments(out, state)
+    # The latest endpoint still reads the preceding region throughout this cell.
+    index = bisect_right(cuts, -zone[ref][now])
+    return timed.axis(event, timed.branch(out, state), index), ref
+
+
+def _forms(pool, event, states, values, plans, now, zone):
     """In one clock region every response count is affine in the live ages.
 
     If the endpoint outputs differ, the high branch receives age - lo + 1
@@ -63,11 +81,12 @@ def _forms(pool, event, states, values):
         if late == early:
             base[late] += n
         else:
-            lo, hi = family["ranges"][event]
+            key, ref = _split(plans[offset], event, states[offset], now, zone)
+            lo, hi = family["ranges"][key]
             weight = n // (hi - lo + 1)
             base[late] += hi * weight
             base[early] += (1 - lo) * weight
-            slopes = terms[states[offset]]
+            slopes = terms[ref]
             slopes[late] -= weight
             slopes[early] += weight
         offset += 1 + (n > 1)
@@ -150,14 +169,14 @@ def _question(language, plans, pool, labels, selected, best):
         if late == early:
             groups[late].append(family)
         else:
-            ref = states[offset]
+            key, ref = _split(plans[offset], event, states[offset], len(word), zone)
             age = probe["us"] - (steps[ref - 1]["us"] if ref else 0)
             bounds = family["ranges"]
-            lo, hi = bounds[event]
+            lo, hi = bounds[key]
             if not lo <= age < hi:
                 raise ValueError("endpoint disagreement outside the cutoff interval")
             for value, pair in ((late, [age + 1, hi]), (early, [lo, age])):
-                groups[value].append(_family(family["rank"], {**bounds, event: pair}))
+                groups[value].append(_family(family["rank"], {**bounds, key: pair}))
         offset += 1 + (n > 1)
 
     choices = [dict(value=v, label=labels.get(str(v)), structures=group,
@@ -192,6 +211,11 @@ def search(laws, programs, pool, excluded, depth, labels, *, budget=clocks.MAX_C
     events = sorted(language[2])
     max_groups = max_responses(plans)
     floor = (total + max_groups - 1) // max_groups
+    if len(pool) == 1 and plans[0]["family"] == "timed":
+        # One history selects one mode and at most one movable cutoff.
+        # Every other dimension multiplies both counts, even for A/B/A.
+        widths = (hi - lo + 1 for lo, hi in pool[0]["ranges"].values())
+        floor = min((total // w) * ((w + 1) // 2) for w in widths if w > 1)
     cuts = defaultdict(list)
     for cut in excluded:
         cuts[tuple(cut["events"])].append(cut["delays"])
@@ -213,7 +237,7 @@ def search(laws, programs, pool, excluded, depth, labels, *, budget=clocks.MAX_C
                             if i < depth:
                                 todo.append((word, clocks._successors(plans, states, event, i), cell))
                             continue
-                        base, terms = _forms(pool, event, states, values)
+                        base, terms = _forms(pool, event, states, values, plans, i, cell)
                         best, winner = _optimize(base, terms, cell, i, total, best, charge)
                         if winner is not None:
                             selected = word, winner, states, values

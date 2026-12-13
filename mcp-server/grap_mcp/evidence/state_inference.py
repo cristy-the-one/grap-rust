@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from itertools import product
 
+from . import timed, timed_fit
 
 # Update choices are in preference order. Refresh never activates an empty register.
 _FAMILIES = {
@@ -13,7 +14,7 @@ _FAMILIES = {
     "u64": ("keep", "stamp", "clear"),
     "Option<u64>": ("keep", "clear", "refresh", "stamp"),
 }
-_INITIAL = {"stateless": 0, "bool": False, "u64": 0, "Option<u64>": None}
+_INITIAL = {"stateless": 0, "bool": False, "u64": 0, "Option<u64>": None, "timed": timed.INITIAL}
 MAX_EVENTS = 6
 
 
@@ -45,6 +46,8 @@ def _history(rows, index):
 
 
 def _advance(initial, prior, op, now):
+    if isinstance(op, dict):
+        return timed.update(prior, op, now)
     if op == "keep":
         return prior
     if op == "clear":
@@ -129,14 +132,16 @@ def _family(rows, events, mutable, family, limit):
     return summary, [candidate for _, candidate in shortlist]
 
 
-def infer(laws, limit):
-    """Exhaust update policies per representation. The build budget never limits inference."""
+def infer(laws, limit, *, expanded=False):
+    """Exhaust scalar policies, or search a bounded set of factored timed policies."""
     rows, conflict = _examples(laws)
     if conflict:
         return dict(state="conflict", conflict=conflict, candidates=[])
     events = sorted({row[1] for row in rows})
     if not 1 <= len(events) <= MAX_EVENTS:
         raise ValueError(f"synthesis supports 1 to {MAX_EVENTS} distinct modeled events")
+    if expanded:
+        return timed_fit.search(rows, limit)
     # A write after a final observation is unconstrained and cannot affect any labeled input.
     mutable = {rows[parent - 1][1] for parent, *_ in rows if parent}
     summaries, groups = [], []
@@ -157,6 +162,8 @@ def _read(plan, state, event, now):
     kind = output["kind"]
     if kind == "constant":
         return output["value"]
+    if kind == "regions":
+        return timed.read(output, state, now)
     if kind == "flag":
         high = state
     elif kind == "present":

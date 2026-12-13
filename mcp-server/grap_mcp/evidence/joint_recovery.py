@@ -8,13 +8,19 @@ from .challenge_review import render_challenge
 from .impact_campaign import save
 
 
+def rejection(rounds):
+    """A model gap records a search. The preceding round owns the answer."""
+    i = -2 if rounds[-1]["state"] == "model_gap" else -1
+    return rounds[i - 1], rounds[i]["decision"]
+
+
 def build(session, folder, timeout):
     """Reuse the interview's synthesis, counterexample refinement and paired Rust runs."""
     ctx = session.context
     search = folder / "check/search"
     report = challenge(session.project, session.profile, folder / "laws.json", search, run=True,
                        timeout=timeout, synthesis_limit=ctx["limit"], proof_limit=ctx["proof_limit"],
-                       interview=dict(law=ctx["law"], ask=False))
+                       interview=dict(law=ctx["law"], ask=False), expanded=session.expanded)
     save(search / "challenge.json", report)
     (search / "review.html").write_text(render_challenge(report), encoding="utf-8", newline="")
     return restore(session, folder)
@@ -39,9 +45,16 @@ def restore(session, folder):
     agreement = table_agreement.check(tables)
     if agreement["state"] == "incomplete":
         raise ValueError(agreement["reason"])
-    rejected = session.rounds[-2]
-    summary = dict(agreement=agreement, rejected=rejected["remaining"], answer=session.current["decision"]["law"],
+    rejected, answer = rejection(session.rounds)
+    summary = dict(agreement=agreement, rejected=rejected["remaining"], answer=answer["law"],
                    fits=data.get("fits", 0), tried=len(data["candidates"]), sources=[])
+    expanded = session.expanded
+    if expanded:
+        summary["expanded"] = True
+        summary["truncated"] = data.get("timed", {}).get("truncated", False)
+    if ((data["state"] != "conflict" and ("timed" in data) != expanded)
+            or any((p["family"] == "timed") != expanded for p in data["candidates"])):
+        raise ValueError("the recovery changed the controller grammar")
     if not docs:
         state, reason = table_agreement.explain_failure(agreement, data)
         if state == "model_gap":

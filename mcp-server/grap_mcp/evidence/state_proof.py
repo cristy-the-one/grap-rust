@@ -62,7 +62,7 @@ def prove(suite, project, result, data, plan, candidate, patch, folder):
             return extra
         invariants[key] = rows
 
-    doc = dict(format=state_certificate.FORMAT, revision=project.revision, function=data["function"],
+    doc = dict(format=state_certificate.format_for(code), revision=project.revision, function=data["function"],
                profile_sha256=result["profile"]["sha256"], rules_sha256=result["rules"]["sha256"],
                source_sha256=plan["source_sha256"], patch_sha256=digest(patch),
                controller=code, invariants=invariants)

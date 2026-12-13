@@ -4,9 +4,36 @@ from collections import defaultdict
 from heapq import heappop, heappush
 from itertools import count
 
+from . import timed
 
 MAX_US = 2**64 - 1
 MAX_STATES = 65_536
+
+
+def _timed_step(plan, memory, edge, now, caps):
+    """Run on saturated ages, independently of the concrete timestamp interpreter."""
+    event = edge["event"]
+    action, output = plan["actions"][event], plan["outputs"][event]
+    delay = edge.get("after_us", 0)
+    mode = memory[0]
+    ages = [None if age is None else min(age + delay, caps[i]) for i, age in enumerate(memory[1:])]
+    if output["kind"] == "constant":
+        result = output["value"]
+    else:
+        choices = output["branches"]
+        rule = choices[-1] if mode else choices[0]
+        age = now if rule["clock"] == timed.START else ages[rule["clock"]]
+        if age is None:
+            result = rule["absent"]
+        else:
+            result = rule["values"][sum(age >= cut for cut in rule["cuts"])]
+    for i, op in enumerate(action["clocks"]):
+        if op == "clear":
+            ages[i] = None
+        elif op == "stamp" or (op == "refresh" and ages[i] is not None):
+            ages[i] = 0
+    mode = {"keep": mode, "set": True, "clear": False, "toggle": not mode}[action["mode"]]
+    return result, (mode, *ages)
 
 
 def _step(plan, memory, edge, now, cap):
@@ -59,7 +86,8 @@ def explore(model, plan, limit):
     if type(limit) is not int or not 1 <= limit <= MAX_STATES:
         raise ValueError(f"proof limit must be between 1 and {MAX_STATES}")
     family = plan["family"]
-    cap = max(o.get("cutoff", 0) for o in plan["outputs"].values())
+    caps = timed.limits(plan) if family == "timed" else None
+    cap = max(caps.values()) if caps else max(o.get("cutoff", 0) for o in plan["outputs"].values())
     absolute = family == "stateless" or (family == "u64" and "clear" in plan["actions"].values())
     edges = defaultdict(list)
     for i, row in enumerate(model["transitions"]):
@@ -69,7 +97,8 @@ def explore(model, plan, limit):
 
     # Equal abstract states have identical outputs and updates. Arriving earlier
     # permits at least every continuation possible from a later occurrence.
-    initial = {"stateless": None, "bool": False, "u64": 0, "Option<u64>": None}[family]
+    initial = {"stateless": None, "bool": False, "u64": 0, "Option<u64>": None, "timed": timed.INITIAL}[family]
+    horizon = caps[timed.START] if caps else cap if absolute else 0
     start = (model["initial"], initial, 0)
     distance = {start: 0}
     order = count()
@@ -83,20 +112,23 @@ def explore(model, plan, limit):
             continue
         control, memory, _ = key
         index = len(states)
-        states.append(dict(state=control, us=time, memory=memory, via=via))
+        states.append(dict(state=control, us=time, memory=list(memory) if caps else memory, via=via))
         for number, row in edges[control]:
             now = time + row.get("after_us", 0)
             if now > MAX_US:
                 skipped += 1
                 continue
             checks += 1
-            actual, updated = _step(plan, memory, row, now, cap)
+            if caps:
+                actual, updated = _timed_step(plan, memory, row, now, caps)
+            else:
+                actual, updated = _step(plan, memory, row, now, cap)
             if actual != row["expect"]:
                 return dict(state="counterexample", states=len(states), checks=checks, overflow=skipped,
                             steps=_trace(model, states, index, number, now), actual=actual)
             if row["to"] in model["terminal"]:
                 continue
-            dest = (row["to"], updated, min(now, cap) if absolute else 0)
+            dest = (row["to"], updated, min(now, horizon))
             if dest not in distance and len(distance) == limit:
                 truncated = True
                 continue

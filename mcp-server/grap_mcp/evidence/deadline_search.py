@@ -3,6 +3,7 @@
 from collections import defaultdict
 from math import prod
 
+from . import timed
 from .adequacy_search import MAX_CELLS
 from .induction_search import earliest_cutoffs
 from .state_inference import _INITIAL, _advance, _read
@@ -12,6 +13,8 @@ from .state_product import MAX_US
 def ranges(doc, models):
     """Keep the certified program fixed except for independently movable cutoffs."""
     code = doc["controller"]
+    if code["family"] == "timed":
+        return timed.ranges(doc, models)
     minimum = earliest_cutoffs(code, models, doc["invariants"])
     return {e: [minimum.get(e, out["cutoff"]), out["cutoff"]]
             for e, out in code["outputs"].items() if out["kind"] == "threshold" and out["low"] != out["high"]}

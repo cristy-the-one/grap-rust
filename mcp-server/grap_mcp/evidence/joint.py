@@ -20,6 +20,21 @@ class JointSession(ControllerInterview):
     def can_recover(self):
         return bool(self.current and self.current["state"] == "conflict")
 
+    @property
+    def can_expand(self):
+        return bool(self.current and self.current["state"] == "model_gap")
+
+    @property
+    def expanded(self):
+        return self.can_expand or any(code["family"] == "timed" for code in self.codes.values())
+
+    def expand(self, *, timeout=10):
+        """Only widen the grammar after the scalar search establishes a model gap."""
+        if not self.can_expand:
+            raise ValueError("expansion requires a joint model gap")
+        self.project.check_evidence_dir(self.root)
+        return self._publish(None, self.definitions, self.excluded, timeout)
+
     def recover(self, *, timeout=10):
         """Publish a new search without answering twice or altering the rejected round."""
         if not self.can_recover:
@@ -28,14 +43,14 @@ class JointSession(ControllerInterview):
         return self._publish(None, self.definitions, self.excluded, timeout)
 
     def _replay_decision(self, record):
-        if self.can_recover:
+        if self.can_recover or self.can_expand:
             if record["decision"] is not None or not record.get("recovery"):
                 raise ValueError("a recovery must preserve the rejected answer exactly once")
         else:
             super()._replay_decision(record)
 
     def _build(self, folder, record, timeout):
-        if not self.can_recover:
+        if not (self.can_recover or self.can_expand):
             return super()._build(folder, record, timeout)
         summary, restart = joint_recovery.build(self, folder, timeout)
         record["recovery"] = summary
@@ -46,7 +61,7 @@ class JointSession(ControllerInterview):
             _evidence(folder / "check/evidence/graph", record, self.rounds)
 
     def _remember(self, folder, record):
-        if not self.can_recover:
+        if not (self.can_recover or self.can_expand):
             if "recovery" in record:
                 raise ValueError("unexpected recovery without a rejected population")
             return super()._remember(folder, record)

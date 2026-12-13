@@ -111,6 +111,12 @@ An answer outside every prediction can reveal a missing controller
 structure. Grap searches again, checks for contradictory requirements and
 can isolate the histories that its controller models cannot express.
 
+**Learn independent clocks and mode-dependent deadlines** with
+[`--timed` or `--expand`](docs/timed.md). A feed resets silence while
+session time keeps running. On the restart timer, three histories that
+defeat a single threshold lead to 4,050 programs that Grap can distinguish
+in at most 13 questions.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

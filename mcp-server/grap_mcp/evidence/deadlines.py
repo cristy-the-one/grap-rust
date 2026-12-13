@@ -54,6 +54,8 @@ class DeadlineSession(ControllerInterview):
 
 def open_deadlines(session, root, *, number=None, rank=None):
     branch = open_branch(DeadlineSession, session, root, number, rank)
+    if branch.certificate["controller"]["family"] == "timed":
+        raise ValueError("use --joint to investigate multi-region timing")
     if not search.ranges(branch.certificate, branch.tables):
         raise ValueError("this controller has no distinct threshold outputs")
     return branch

@@ -6,6 +6,7 @@ from collections import defaultdict, deque
 from functools import lru_cache
 from itertools import combinations
 
+from . import timed
 from .state_inference import _INITIAL, _advance, _read
 from .state_machine import _MAX_US
 
@@ -35,6 +36,15 @@ def _outputs(plans, states, event, i, zone, values=()):
         return
     plan, state = plans[k], states[k]
     rule = plan["outputs"][event]
+    if rule["kind"] == "regions":
+        ref, cuts, outputs = timed.segments(rule, state)
+        for j, value in enumerate(outputs):
+            cell = _bound(zone, ref, i, -cuts[j - 1]) if j else zone
+            if cell is not None and j < len(cuts):
+                cell = _bound(cell, i, ref, cuts[j] - 1)
+            if cell is not None:
+                yield from _outputs(plans, states, event, i, cell, (*values, value))
+        return
     if rule["kind"] != "threshold" or state is None:
         value = _read(plan, state, event, i)
         yield from _outputs(plans, states, event, i, zone, (*values, value))
@@ -110,8 +120,14 @@ def _probe(plans, steps, values, gap):
     lo, hi = 0, _MAX_US - previous
     for plan, state in zip(plans, states):
         rule = plan["outputs"][event]
-        if state is not None and rule["kind"] == "threshold" and rule["low"] != rule["high"]:
-            boundary = rule["cutoff"] - (previous - state)
+        if rule["kind"] == "regions":
+            ref, cuts, _ = timed.segments(rule, state)
+        elif state is not None and rule["kind"] == "threshold" and rule["low"] != rule["high"]:
+            ref, cuts = state, (rule["cutoff"],)
+        else:
+            continue
+        for cut in cuts:
+            boundary = cut - (previous - ref)
             if delay >= boundary:
                 lo = max(lo, boundary)
             else:

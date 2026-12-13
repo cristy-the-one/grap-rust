@@ -3,11 +3,14 @@
 from collections import Counter
 from html import escape
 
+from . import timed
 from .adequacy_review import adequacy_review
 from .diagnosis_review import _events, _link
 
 
 def _read(plan, out):
+    if out["kind"] == "regions":
+        return escape(timed.describe_output(out))
     if out["kind"] == "constant":
         return str(out["value"])
     low, high = out["low"], out["high"]
@@ -30,6 +33,10 @@ def _search(data):
     yield (f'<p>Original fields · <code>{fields}</code></p>'
            f'<p>Tested update rules against {data["prefixes"]} distinct prefixes from {data["histories"]} '
            'expanded histories. Each event reads the previous state before updating it.</p>')
+    if info := data.get("timed"):
+        stop = " A search limit was reached." if info["truncated"] else ""
+        yield (f'<p>Bounded search over {info["clocks"]} clock histories and {info["modes"]} mode '
+               f'partitions. Counts include fitting assignments that simplify to the same design.{stop}</p>')
     yield ('<div class="timeline"><table><thead><tr><th>Stored state</th>'
            '<th>Update policies tried</th><th>Fit the model</th></tr></thead><tbody>')
     for item in data["families"]:
@@ -94,7 +101,8 @@ def _candidates(data):
     yield '</tr></thead><tbody>'
     for event in plans[0]["actions"]:
         yield f'<tr><td><code>{escape(event)}</code></td>'
-        values = [(plan["actions"][event], _read(plan, plan["outputs"][event])) for plan in plans]
+        values = [(timed.describe_action(plan["actions"][event]), _read(plan, plan["outputs"][event]))
+                  for plan in plans]
         css = ' class="mismatch"' if len(set(values)) > 1 else ''
         for action, out in values:
             yield f'<td{css}><b>{action.capitalize()}</b> · {out}</td>'

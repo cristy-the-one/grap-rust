@@ -185,10 +185,17 @@ class CargoProject:
             raise ValueError("experiment escaped the selected function body")
         return candidate
 
-    def with_state_fields(self, key, family):
+    def with_state_fields(self, key, family, *, clocks=0, mode=False):
         """Replace only the private fields of a syntax-checked experimental controller."""
         declarations = {"stateless": "", "bool": "active: bool,",
                         "u64": "last_event_us: u64,", "Option<u64>": "last_event_us: Option<u64>,"}
+        if family == "timed":
+            if type(clocks) is not int or not 0 <= clocks <= 2 or type(mode) is not bool:
+                raise ValueError("invalid timed state layout")
+            fields = [f"clock_{i + 1}_us: Option<u64>," for i in range(clocks)]
+            if mode:
+                fields.append("mode: bool,")
+            declarations[family] = "\n    ".join(fields)
         path, owner, method = key.split("::")
         raw = self.files[path]
         info = pygrap.state_sites(raw.decode(), owner, method, self.functions[key]["line"])

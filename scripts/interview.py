@@ -42,11 +42,15 @@ def _timing(row):
     if ctx["mode"] == "joint":
         print(f'  Source round {ctx["origin"]}   Structures {len(row["structures"])}   Programs {row["remaining"]}')
         if search := row.get("recovery"):
+            if search.get("expanded"):
+                print("  Expanded timing search" + (" (limit reached)" if search["truncated"] else ""))
             print(f'  Recovery after {search["answer"]} rejected {search["rejected"]} programs')
             print(f'  Initial fits {search["fits"]}   Tried {search["tried"]}   Certified {len(search["sources"])}')
             print(f'  {search["agreement"]["reason"]}')
         if row.get("state") == "conflict":
             print('  Add --recover --run to search for new controllers with all answers preserved.')
+        if row.get("state") == "model_gap":
+            print('  Add --expand --run to search with two clocks, multiple cutoffs and mode-dependent outputs.')
         for family in row["structures"]:
             print(f'    {description(family)}')
         if forecast := joint_outlook(row):
@@ -152,6 +156,10 @@ def main(argv=None):
                         help="combine all certified structures and their timings in a separate interview")
     parser.add_argument("--recover", action="store_true",
                         help="resynthesize after a joint answer eliminates every remaining program")
+    parser.add_argument("--expand", action="store_true",
+                        help="include --recover and widen a joint model gap to two clocks and a mode bit")
+    parser.add_argument("--timed", action="store_true",
+                        help="use multiple timing regions, independent clocks and a mode bit in the source session")
     parser.add_argument("--design", type=int, help="certified rank in the source round for --deadlines")
     parser.add_argument("--round", type=int, help="source round for --induce, --deadlines or --joint")
     parser.add_argument("--why", default="", help="record a reason for --answer")
@@ -167,7 +175,11 @@ def main(argv=None):
         parser.error("--interactive requires text output")
     if args.recover and not args.joint:
         parser.error("--recover needs --joint")
-    if (args.interactive or args.answer is not None or args.recover) and not args.run:
+    if args.expand and not args.joint:
+        parser.error("--expand needs --joint")
+    if args.timed and (args.induce or args.deadlines):
+        parser.error("use --joint to investigate multi-region timing")
+    if (args.interactive or args.answer is not None or args.recover or args.expand) and not args.run:
         parser.error("building a round requires --run")
     if args.why and not args.answer:
         parser.error("--why needs --answer")
@@ -181,7 +193,8 @@ def main(argv=None):
         parser.error("--design needs --deadlines")
     try:
         session = open_session(CargoProject(args.project), args.profile, args.laws, args.session,
-                               law=args.law, limit=args.limit, depth=args.depth, proof_limit=args.proof_limit)
+                               law=args.law, limit=args.limit, depth=args.depth, proof_limit=args.proof_limit,
+                               expanded=args.timed)
         if args.induce:
             return _induce(session, args)
         if args.deadlines or args.joint:
@@ -214,8 +227,10 @@ def main(argv=None):
         if not session.current or args.answer is not None:
             session.advance(args.answer, args.why, timeout=args.timeout)
         while True:
-            if args.recover and session.can_recover:
+            if (args.recover or args.expand) and session.can_recover:
                 session.recover(timeout=args.timeout)
+            if args.expand and session.can_expand:
+                session.expand(timeout=args.timeout)
             if args.json:
                 print(json.dumps(session.current, indent=2))
                 break

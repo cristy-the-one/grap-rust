@@ -3,6 +3,7 @@
 from bisect import bisect_right
 from collections import defaultdict
 from itertools import product
+import json
 import random
 import subprocess
 
@@ -10,7 +11,7 @@ from grap_mcp.evidence import joint_policy, joint_search, state_certificate, sta
 from grap_mcp.evidence.cargo_project import CargoProject
 from .test_cargo_impact import cargo
 from .test_joint import _population
-from .test_state_machine import METHOD, _compile, timer  # noqa: F401
+from .test_state_machine import METHOD, _cli, _compile, timer  # noqa: F401
 
 
 def _tree():
@@ -174,11 +175,54 @@ def test_rust_identifies_all_recovered_timers_after_a_third_output(timer, tmp_pa
     _identify(timer, tmp_path, [*cases, *extra["cases"]], codes, pool, nodes)
 
 
+@cargo
+def test_rust_identifies_all_multi_region_timers_after_a_model_gap(timer, tmp_path):
+    laws, codes, pool = _population()
+    for answer in (0, -7):
+        q = joint_search.search(laws, codes, pool, [], 4, {})["question"]
+        pool = joint_search.narrow(pool, q, answer)
+        laws = joint_policy.extend(laws, laws[0], q, answer)
+    assert pool == []
+    rules = dict(version=1, project="timer", laws=[law["model"] for law in laws])
+    (timer / "rules.json").write_text(json.dumps(rules))
+    out = tmp_path / "search"
+    report = _cli(timer, out, "--timed", code=1)
+    assert state_inference.infer(list(report["laws"].values()), 8)["state"] == "no_fit"
+    plans = report["synthesis"][0]["candidates"]
+    docs = {p["rank"]: json.loads((out / "evidence" / p["proof"]["certificate"]).read_bytes())
+            for p in plans if p["state"] == "verified"}
+    failures = [p["proof"]["counterexample"] for p in plans if p["state"] == "refuted"]
+    assert [len(ex["steps"]) for ex in failures] == [32, 47, 33, 33, 63, 92]
+    codes = {k: doc["controller"] for k, doc in docs.items()}
+    pool = joint_search.families(docs, {m["id"]: m for m in rules["laws"]})
+    assert [f["remaining"] for f in pool] == [2025, 2025]
+    first = joint_search.search(laws, codes, pool, [], 4, {})
+    assert first["question"]["worst_case"] == 2025
+    policy, nodes = joint_policy.build(first, laws, laws[0], codes, [], 4, 29)
+    assert policy["optimal"] and policy["worst_case"] == policy["lower_bound"] == 13
+    assert policy["timing_bound"] == dict(rank=7, intervals=12, rival=3, depth=13)
+    assert policy["histogram"] == {"11": 722, "12": 1976, "13": 1352}
+    for _, _, program in joint_policy.programs(codes, pool):
+        for model in rules["laws"]:
+            proof = state_product.explore(model, program, 4096)
+            state_certificate.check_invariant(model, program, proof["invariant"])
+    cases = [case for law in report["laws"].values() for case in law["cases"]]
+    assert len(cases) == 83
+    _identify(timer, tmp_path, [*cases, *failures], codes, pool, nodes)
+
+
 def _identify(timer, tmp_path, cases, codes, pool, nodes):
     project = CargoProject(timer)
     layout = state_rust.inspect(project, METHOD, set(next(iter(codes.values()))["actions"]))
     units = list(joint_policy.programs(codes, pool))
     random.Random(9672).shuffle(units)
+    assert len(units) == nodes[0]["remaining"]
+    # Bound rustc's peak memory independently of the size of the population.
+    for offset in range(0, len(units), 675):
+        _batch(project, layout, tmp_path, cases, nodes, units[offset:offset + 675])
+
+
+def _batch(project, layout, tmp_path, cases, nodes, units):
     source = [_DRIVER, f"const COUNT: usize = {len(units)};"]
     arms = []
     for i, (_, _, code) in enumerate(units):
@@ -207,6 +251,6 @@ def _identify(timer, tmp_path, cases, codes, pool, nodes):
     runs = [subprocess.check_output([exe], cwd=tmp_path, timeout=30) for _ in range(2)]
     assert runs[0] == runs[1]
     leaves = [nodes[int(line)] for line in runs[0].splitlines()]
-    assert len(leaves) == len(units) == nodes[0]["remaining"]
+    assert len(leaves) == len(units)
     for (rank, cutoffs, _), leaf in zip(units, leaves, strict=True):
-        assert leaf["structures"] == [dict(rank=rank, ranges={"sample": [cutoffs["sample"]] * 2}, remaining=1)]
+        assert leaf["structures"] == [dict(rank=rank, ranges={k: [v, v] for k, v in cutoffs.items()}, remaining=1)]

@@ -4,7 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 import json
 
-from . import adequacy, state_certificate, state_product, state_rust
+from . import adequacy, state_certificate, state_product, state_rust, timed
 from .cargo_impact import load_links
 from .cargo_laws import SOURCE, compile_laws, write_suite
 from .cargo_project import digest, source_patch
@@ -63,6 +63,13 @@ def inputs(session, number, out, timeout):
 
 def with_cutoffs(code, cutoffs):
     alt = deepcopy(code)
+    if code["family"] == "timed":
+        pending = dict(cutoffs)
+        for key, rule, index, value in timed.cutoffs(alt):
+            rule["cuts"][index] = pending.pop(key, value)
+        if pending:
+            raise ValueError("unrecognized timed cutoff")
+        return alt
     for event, cutoff in cutoffs.items():
         alt["outputs"][event]["cutoff"] = cutoff
     return alt
@@ -147,6 +154,8 @@ def controllers(session, number, suite, report, origin):
     documents, models, layout, path = certified(session, number, replace(suite, evidence=origin), report)
     plans, variants = [], []
     for rank, doc in documents.items():
+        if doc["controller"]["family"] == "timed":
+            raise ValueError("use --joint to investigate multi-region timing")
         original = archive(project, suite, report, doc, layout, path, rank)
         original["regions"] = doc["invariants"][key]
         plans.append(original)

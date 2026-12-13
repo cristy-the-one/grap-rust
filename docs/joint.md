@@ -45,6 +45,8 @@ Add [`--recover`](recovery.md) to the interactive command to search for
 new controllers if an answer eliminates every current program. You can
 also run `python scripts/interview.py @inputs --recover --run` after
 a saved `conflict`. The new search keeps all previous laws and exclusions.
+Use [`--expand`](timed.md#expand-a-saved-model-gap) to continue automatically
+when the scalar search establishes a `model_gap`.
 
 Keep the output separate from the source session and Cargo source trees.
 Repeat the source settings, including any `--limit`, `--law`, `--depth`
@@ -138,9 +140,10 @@ python scripts/check_certificate.py $timer --profile "$timer/links.json" --laws 
   then replays each concrete program through the tree. In this example
   485 programs take nine answers and 54 take ten. Nine binary answers
   can distinguish at most 512 programs, so ten is optimal in the worst
-  case. Grap claims optimality only when the tree depth meets the
-  information lower bound. This assumes no new exclusions, sufficient
-  suite capacity and successful checks.
+  case. Grap claims optimality only when the tree depth meets a
+  lower bound. [Multiple timing regions](timed.md) can provide a stronger
+  bound from independent cutoff intervals. This assumes no new exclusions,
+  sufficient suite capacity and successful checks.
 - **Rust evidence.** Each measured round rechecks the earliest and
   latest assignments of each surviving structure against all applicable
   library models, runs the suite and linked checks twice, and compares
@@ -184,10 +187,11 @@ complete tree supplies a worst-case answer count.
 A question has a budget of 50,000 clock regions. Exhaustion, a failed
 proof or an unconfirmed prediction prevents publication of a new round.
 The CLI returns 2 on errors or incomplete searches. Check the recorded
-state separately. Tree construction covers up to 2,048 programs and
-200,000 regions. A smaller verified suite under `check/basis` requires
-at most 2,048 starting programs and 16 numeric answers. Grap computes
-a minimum set of recorded histories that rejects every alternative.
+state separately. Tree construction covers up to 2,048 scalar programs
+or 4,096 timed programs and 200,000 regions. A smaller verified suite
+under `check/basis` uses the same program limits and at most 16 numeric
+answers. Grap computes a minimum set of recorded histories that rejects
+every alternative.
 
 Use [a deadline interview](deadlines.md) to hold a particular design
 fixed and vary delays on declared prefixes. Use the [original

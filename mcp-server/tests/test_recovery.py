@@ -195,6 +195,25 @@ def test_recover_and_resume_with_prior_laws_and_new_controller_identities(timer,
     assert summary["recovery"]["core"]["irreducible"]
     assert summary["excluded"] == [first["question"]["exclude"]]
     assert open_joint(session, alternative).current == summary
+    expanded = _cli(timer, base, "--limit", "2", "--depth", "2", "--joint", alternative, "--expand", "--run")
+    assert expanded["state"] == "asking" and expanded["recovery"]["expanded"]
+    assert expanded["decision"] is None and expanded["previous"] == summary["seal"]
+    assert expanded["excluded"] == summary["excluded"]
+    assert expanded["recovery"]["answer"] == summary["recovery"]["answer"]
+    assert {p["family"] for p in expanded["designs"]} == {"timed"}
+    assert (alternative / summary["folder"] / "seal.txt").read_text() == summary["seal"]
+    assert ((alternative / summary["folder"] / "laws.json").read_bytes()
+            == (alternative / expanded["folder"] / "laws.json").read_bytes())
+    with monkeypatch.context() as m:
+        m.setattr(subprocess, "run", lambda *a, **k: pytest.fail("unexpected process on resume"))
+        continued = open_joint(session, alternative)
+        assert continued.current == expanded and continued.active == [expanded]
+        with pytest.raises(ValueError, match="model gap"):
+            continued.expand()
+    value = expanded["question"]["choices"][0]["value"]
+    following = continued.advance(f'{expanded["key"]}={value}')
+    assert following["remaining"] < expanded["remaining"] and following["decision"]["value"] == value
+    assert open_joint(session, alternative).current == following
     proof = branch / "round-003/check/search/challenge.json"
     proof.write_bytes(proof.read_bytes() + b" ")
     with pytest.raises(ValueError, match="changed evidence"):

@@ -2,6 +2,7 @@
 
 from html import escape
 
+from . import joint_recovery, timed
 from .deadline_review import _links, interval
 from .interview_review import _CSS, disagreement, exclusion, gap_cases, label, word
 from .review import _STYLE
@@ -19,7 +20,7 @@ td small,th small{display:block;color:#546a75;font-weight:400}
 
 
 def description(family):
-    timing = ", ".join(f"{e} {interval(pair)} µs" for e, pair in family["ranges"].items())
+    timing = ", ".join(f"{timed.describe_axis(e)} {interval(pair)} µs" for e, pair in family["ranges"].items())
     return f'#{family["rank"]}  {timing or "fixed outputs"}'
 
 
@@ -34,7 +35,8 @@ def outlook(row):
     n = policy["worst_case"]
     result = f'The model needs at most {n} more {"answer" if n == 1 else "answers"}.'
     if policy["optimal"]:
-        result += " No strategy can guarantee fewer for this set."
+        strategy = "first-disagreement strategy" if "timing_bound" in policy else "strategy"
+        result += f" No {strategy} can guarantee fewer for this set."
     return result
 
 
@@ -66,15 +68,20 @@ def _table(row, recovered):
     for f in row["structures"]:
         rank = f["rank"]
         plan = plans[rank]
-        actions = ", ".join(f"{e} {a}" for e, a in plan["actions"].items() if a != "keep")
+        actions = ", ".join(f"{e} {a}" for e, op in plan["actions"].items()
+                            if (a := timed.describe_action(op)) != "keep")
+        rules = [f"{e} · {timed.describe_output(out, show_cuts=False)}" for e, out in plan["outputs"].items()
+                 if out["kind"] == "regions"]
+        details = "".join(f"<small>{escape(rule)}</small>" for rule in rules)
         yield (f'<tr><th>#{rank} · {escape(plan["family"])}'
-               f'<small>{escape(actions or "No state changes")}</small></th>')
+               f'<small>{escape(actions or "No state changes")}</small>{details}</th>')
         for item in [row, *choices]:
             entry = next((t for t in item["structures"] if t["rank"] == rank), None)
             if entry is None:
                 yield '<td class="drop">Eliminated</td>'
             else:
-                timing = ", ".join(f"{e} {interval(v)} µs" for e, v in entry["ranges"].items())
+                timing = ", ".join(f"{timed.describe_axis(e, plan)} {interval(v)} µs"
+                                   for e, v in entry["ranges"].items())
                 style = "keep" if item is not row else ""
                 n = entry["remaining"]
                 yield (f'<td class="{style}">{escape(timing or "Fixed")}'
@@ -88,15 +95,19 @@ def _table(row, recovered):
 
 def _recovery(row, previous):
     search = row["recovery"]
-    answer = previous[-1]["decision"]
-    prompt = word(previous[-2]["question"])
-    yield ('<section class="info"><h3>Searching beyond the original controllers</h3>'
+    rejected, answer = joint_recovery.rejection(previous)
+    prompt = word(rejected["question"])
+    title = ("Searching with two clocks, modes and multiple cutoffs" if search.get("expanded")
+             else "Searching beyond the original controllers")
+    yield (f'<section class="info"><h3>{title}</h3>'
            f'<p>Requiring <strong>{answer["value"]}</strong> on <code>{escape(prompt)}</code> '
            f'eliminated all {search["rejected"]} remaining programs. '
            'Grap kept every accepted history and exclusion.</p>')
     if search["agreement"]["state"] == "consistent":
         yield (f'<p>The tables agree on their shared inputs. The search found {search["fits"]} initial fits, '
                f'tried {search["tried"]} and certified {len(search["sources"])}.</p>')
+    if search.get("truncated"):
+        yield '<p>The timed search reached a limit. Additional structures may fit.</p>'
     yield ('<div class="links"><a href="check/search/review.html#synthesis">Synthesis and Rust checks</a>'
            '<a href="check/search/challenge.json">Search record</a></div>')
     if search["sources"]:
@@ -150,6 +161,13 @@ def render_joint(previous, row):
     if "question" in row:
         parts.extend(_prompt(row))
         parts.append(f'<section class="info"><strong>{escape(outlook(row))}</strong>')
+        if bound := row["policy"].get("timing_bound"):
+            parts.append(f'<p>For structure #{bound["rank"]}, each answer can narrow only one cutoff. '
+                         f'Its intervals require at least {bound["intervals"]} answers in the worst case.')
+            if bound["rival"] is not None:
+                parts.append(f' Structure #{bound["rival"]} can match every informative timing answer. '
+                             'Distinguishing it requires a separate question.')
+            parts.append('</p>')
         if row["policy"]["state"] != "limited":
             parts.append('<p>This assumes one of the predicted answers each time and successful verification. '
                          'Exclusions trigger a new search. '
@@ -160,6 +178,9 @@ def render_joint(previous, row):
         if row["state"] == "conflict":
             parts.append('<section>Use <code>--recover --run</code> on this joint interview to search for '
                          'new controllers that satisfy the full set of answers.</section>')
+        if row["state"] == "model_gap":
+            parts.append('<section>Use <code>--expand --run</code> to search with two clocks, multiple '
+                         'timing regions and mode-dependent responses.</section>')
     if row["structures"]:
         parts.extend(_table(row, recovered))
     if "basis" in row:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from . import state_inference, state_rust
+from . import state_inference, state_rust, timed
 from .cargo_impact import load_links
 from .cargo_laws import compile_laws
 from .cargo_project import digest, source_patch
@@ -12,6 +12,7 @@ from .replay import _unique
 
 
 FORMAT = "grap-controller-proof-v1"
+TIMED_FORMAT = "grap-controller-proof-v2"
 _MAX = 2**64 - 1
 
 
@@ -28,6 +29,41 @@ def _unsigned(value, maximum=_MAX):
     return type(value) is int and 0 <= value <= maximum
 
 
+def format_for(code):
+    return TIMED_FORMAT if code["family"] == "timed" else FORMAT
+
+
+def _i32(value):
+    return type(value) is int and -(2**31) <= value < 2**31
+
+
+def _validate_timed(action, out):
+    _keys(action, ("mode", "clocks"))
+    _require(action["mode"] in timed.MODE_ACTIONS, "invalid mode update")
+    ops = action["clocks"]
+    _require(isinstance(ops, list) and len(ops) == 2 and all(op in timed.CLOCK_ACTIONS for op in ops),
+             "invalid clock updates")
+    _require(isinstance(out, dict), "invalid observation")
+    if out.get("kind") == "constant":
+        _keys(out, ("kind", "value"))
+        _require(_i32(out["value"]), "invalid constant")
+        return
+    _keys(out, ("kind", "branches"))
+    _require(out["kind"] == "regions" and isinstance(out["branches"], list)
+             and 1 <= len(out["branches"]) <= 2, "invalid mode branches")
+    for rule in out["branches"]:
+        _require(isinstance(rule, dict), "invalid timing rule")
+        startup = rule.get("clock") == timed.START
+        _keys(rule, ["clock", "cuts", "values"] + ([] if startup else ["absent"]))
+        _require(startup or (_unsigned(rule["clock"], 1) and _i32(rule["absent"])), "invalid clock or idle value")
+        cuts, values = rule["cuts"], rule["values"]
+        _require(isinstance(cuts, list) and len(cuts) <= timed.MAX_CUTS
+                 and all(_unsigned(v) and v > 0 for v in cuts) and cuts == sorted(set(cuts)),
+                 "invalid or unordered timing cutoffs")
+        _require(isinstance(values, list) and len(values) == len(cuts) + 1 and all(map(_i32, values))
+                 and all(x != y for x, y in zip(values, values[1:])), "invalid timing regions")
+
+
 def program(plan):
     """Drop search metadata and retain just the instructions used by the emitter."""
     outputs = {e: {k: v for k, v in o.items() if k not in ("minimum", "absent_observed")}
@@ -38,10 +74,13 @@ def program(plan):
 def _validate_program(code, events):
     _keys(code, ["family", "actions", "outputs"])
     family = code["family"]
-    _require(isinstance(family, str) and family in state_inference._FAMILIES, "unknown controller family")
+    _require(isinstance(family, str) and family in state_inference._INITIAL, "unknown controller family")
     _keys(code["actions"], events)
     _keys(code["outputs"], events)
     for event in events:
+        if family == "timed":
+            _validate_timed(code["actions"][event], code["outputs"][event])
+            continue
         _require(code["actions"][event] in state_inference._FAMILIES[family], "invalid update")
         out = code["outputs"][event]
         _require(isinstance(out, dict), "invalid observation")
@@ -86,13 +125,17 @@ def check_invariant(model, code, rows):
     _require(isinstance(rows, list) and 1 <= len(rows) <= 65536, "missing or excessive invariant")
     family = code["family"]
     initial = state_inference._INITIAL[family]
-    ceiling = max(out.get("cutoff", 0) for out in code["outputs"].values())
+    caps = timed.limits(code) if family == "timed" else None
+    ceiling = max(caps.values()) if caps else max(out.get("cutoff", 0) for out in code["outputs"].values())
     absolute = family == "stateless" or (family == "u64" and "clear" in code["actions"].values())
     outgoing = {}
     for i, edge in enumerate(model["transitions"]):
         outgoing.setdefault(edge["from"], {})[i] = edge
 
     def region(q, stored, t):
+        if caps:
+            ages = tuple(None if at is None else min(t - at, caps[i]) for i, at in enumerate(stored[1:]))
+            return q, (stored[0], *ages), min(t, caps[timed.START])
         if family == "stateless":
             memory = None
         elif family == "bool" or stored is None:
@@ -107,7 +150,13 @@ def check_invariant(model, code, rows):
         _keys(row, ["state", "us", "memory", "via"])
         q, t, age = row["state"], row["us"], row["memory"]
         _require(isinstance(q, str) and q in outgoing and _unsigned(t), "invalid control or arrival time")
-        if family == "stateless":
+        if caps:
+            _require(isinstance(age, list) and len(age) == 3 and type(age[0]) is bool,
+                     "invalid mode or clock vector")
+            _require(all(v is None or _unsigned(v, min(t, caps[j])) for j, v in enumerate(age[1:])),
+                     "impossible clock age")
+            stored = (age[0], *(None if v is None else t - v for v in age[1:]))
+        elif family == "stateless":
             _require(age is None, "unexpected stored state")
             stored = 0
         elif family == "bool":
@@ -157,7 +206,7 @@ def check(doc, project, laws, rules_ref, profile_ref, source, patch):
     """Bind all library laws for this method to the program and reproduce both artifacts."""
     _keys(doc, ("format", "revision", "function", "profile_sha256", "rules_sha256", "source_sha256",
                 "patch_sha256", "controller", "invariants"))
-    _require(doc["format"] == FORMAT, "unknown proof format")
+    _require(doc["format"] in (FORMAT, TIMED_FORMAT), "unknown proof format")
     _require(doc["revision"] == project.revision, "different project snapshot")
     _require(doc["profile_sha256"] == profile_ref["sha256"] and doc["rules_sha256"] == rules_ref["sha256"],
              "different profile or laws")
@@ -169,6 +218,7 @@ def check(doc, project, laws, rules_ref, profile_ref, source, patch):
     events = {edge["event"] for model in models.values() for edge in model["transitions"]}
     code = doc["controller"]
     _validate_program(code, events)
+    _require(doc["format"] == format_for(code), "wrong proof format for controller family")
     layout = state_rust.inspect(project, function, events)
     candidate = state_rust.implement(project, function, layout, code)
     path = project.functions[function]["path"]

@@ -13,6 +13,11 @@ every modeled transition on every reachable history, including cycles.
 The generated controller is checked against the exact table of events,
 relative delays and outputs. The original build retains its own verdict.
 
+The same checker accepts [multi-region timing certificates](timed.md)
+with a mode bit and two independent optional clocks. Each clock age
+saturates at its own largest cutoff. The mode and the presence of each
+timestamp remain part of the proof state even when its age cap is zero.
+
 ## Reproduce the long failures
 
 [Build the Python extension](instrumentation.md#build-the-python-extension)

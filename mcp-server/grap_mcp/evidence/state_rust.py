@@ -4,6 +4,8 @@ import re
 
 import pygrap
 
+from . import timed
+
 
 def inspect(project, function, events):
     path, owner, method = function.split("::")
@@ -75,10 +77,53 @@ def _write(family, op, clock):
     return f"self.last_event_us = {value};"
 
 
+def _intervals(rule, clock):
+    slot = rule["clock"]
+    origin = "__origin" if clock != "__origin" else "__base"
+    age = clock if slot == timed.START else f"{clock} - {origin}"
+    expr = str(rule["values"][-1])
+    if rule["cuts"]:
+        arms = []
+        lo = 0
+        for cut, value in zip(rule["cuts"], rule["values"]):
+            arms.append(f"    {lo}..={cut - 1} => {value},")
+            lo = cut
+        arms.append(f"    _ => {expr},")
+        expr = f"match {age} {{\n" + "\n".join(arms) + "\n}"
+    if slot == timed.START:
+        return expr
+    binding = origin if rule["cuts"] else "_"
+    expr = expr.replace("\n", "\n    ")
+    return (f"match self.clock_{slot + 1}_us {{\n    Some({binding}) => {expr},\n"
+            f'    None => {rule["absent"]},\n}}')
+
+
+def _updates(action, clock):
+    for i, op in enumerate(action["clocks"], 1):
+        field = f"self.clock_{i}_us"
+        if op == "refresh":
+            yield f"if {field}.is_some() {{\n    {field} = Some({clock});\n}}"
+        elif op == "stamp":
+            yield f"{field} = Some({clock});"
+        elif op == "clear":
+            yield f"{field} = None;"
+    if action["mode"] != "keep":
+        value = {"set": "true", "clear": "false", "toggle": "!self.mode"}[action["mode"]]
+        yield f"self.mode = {value};"
+
+
 def _arm(plan, event, clock):
     out = plan["outputs"][event]
-    read = _read(plan["family"], out, clock)
-    write = _write(plan["family"], plan["actions"][event], clock)
+    if out["kind"] == "regions":
+        rules = [_intervals(r, clock) for r in out["branches"]]
+        read = rules[0]
+        if len(rules) == 2:
+            low, high = (s.replace("\n", "\n    ") for s in rules)
+            read = f"if self.mode {{\n    {high}\n}} else {{\n    {low}\n}}"
+    else:
+        read = _read(plan["family"], out, clock)
+    action = plan["actions"][event]
+    write = "\n".join(_updates(action, clock)) if plan["family"] == "timed" else _write(plan["family"], action, clock)
     if not write:
         return read + ","
     # Read the old value first when the same input both observes and updates state.
@@ -97,11 +142,22 @@ def implement(project, function, layout, plan):
         arms.append(f'            "{event}" => {expr}')
     fallback = layout["fallback"]
     arms.append(f'            _ => {fallback},')
-    timed = (any(r["kind"] == "threshold" for r in plan["outputs"].values())
-             or any(op in ("stamp", "refresh") for op in plan["actions"].values()))
-    unused = "" if timed else f"\n        let _ = {clock};"
+    fields = {}
+    if plan["family"] == "timed":
+        rules = [r for out in plan["outputs"].values() for r in out.get("branches", ())]
+        actions = plan["actions"].values()
+        slots = [r["clock"] for r in rules if r["clock"] != timed.START]
+        slots.extend(i for a in actions for i, op in enumerate(a["clocks"]) if op != "keep")
+        gated = any(len(out.get("branches", ())) == 2 for out in plan["outputs"].values())
+        fields = dict(clocks=max(slots, default=-1) + 1, mode=gated or any(a["mode"] != "keep" for a in actions))
+        uses_time = any(r["cuts"] for r in rules) or any(
+            op in ("stamp", "refresh") for a in actions for op in a["clocks"])
+    else:
+        uses_time = (any(r["kind"] == "threshold" for r in plan["outputs"].values())
+                     or any(op in ("stamp", "refresh") for op in plan["actions"].values()))
+    unused = "" if uses_time else f"\n        let _ = {clock};"
     body = unused + f'\n        match {layout["event"]} {{\n' + "\n".join(arms) + "\n        }\n    "
     if b"\r\n" in project.files[project.functions[function]["path"]]:
         body = body.replace("\r\n", "\n").replace("\n", "\r\n")
-    reduced = project.with_state_fields(function, plan["family"])
+    reduced = project.with_state_fields(function, plan["family"], **fields)
     return reduced.with_function_body(function, body.encode())

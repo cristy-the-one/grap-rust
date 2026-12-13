@@ -15,6 +15,10 @@ in an isolated build. The original source, laws and exit code stay intact.
 To check a design beyond the training depth, use [controller proofs](controller-proofs.md).
 Confirmed failures become new inputs for later candidates.
 
+The default search below covers the scalar families. Use
+[`--timed`](timed.md) to infer two independent clocks, a mode bit
+and up to four output regions per branch. It includes `--prove`.
+
 ## Compare two models
 
 [Build pygrap from this checkout](instrumentation.md#build-the-python-extension).

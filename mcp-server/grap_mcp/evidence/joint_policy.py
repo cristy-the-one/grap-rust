@@ -3,7 +3,7 @@
 from collections import Counter
 from itertools import product
 
-from . import joint_search
+from . import joint_search, timed
 from .adequacy_search import _minimum
 from .distinguish import answer_law
 from .induction_models import with_cutoffs
@@ -11,7 +11,15 @@ from .state_inference import _INITIAL, _advance, _read
 
 
 MAX_PROGRAMS = 2048
+MAX_TIMED_PROGRAMS = 4096
 MAX_POLICY_CELLS = 200_000
+
+
+def _capacity(codes, pool):
+    # Keep the original policy and basis limits for sealed scalar interviews.
+    if all(codes[f["rank"]]["family"] == "timed" for f in pool):
+        return MAX_TIMED_PROGRAMS
+    return MAX_PROGRAMS
 
 
 def programs(codes, pool):
@@ -66,6 +74,58 @@ def _lower_bound(codes, pool, total):
     return levels
 
 
+def _copies_timing(code, bounds, other, alternatives):
+    """Sufficient condition for every timing assignment to have a matching rival.
+
+    On each event with a movable branch, require a single such branch and
+    an unconditional copy in the rival. Matching its cutoffs must be possible
+    simultaneously, with the same clock writers for every input history.
+    """
+    for event, out in code["outputs"].items():
+        matched = False
+        for mode, rule in enumerate(out.get("branches", ())):
+            pairs = [bounds[timed.axis(event, mode, i)] for i in range(len(rule["cuts"]))]
+            if all(lo == hi for lo, hi in pairs):
+                continue
+            copies = other["outputs"][event].get("branches", ())
+            if matched or len(copies) != 1:
+                return False
+            twin = copies[0]
+            if any(rule.get(k) != twin.get(k) for k in ("clock", "values", "absent")):
+                return False
+            clock = rule["clock"]
+            if clock != timed.START and any(
+                    op["clocks"][clock] != other["actions"][e]["clocks"][clock]
+                    for e, op in code["actions"].items()):
+                return False
+            for i, (lo, hi) in enumerate(pairs):
+                a, b = alternatives[timed.axis(event, 0, i)]
+                if lo < a or hi > b:
+                    return False
+            matched = True
+    return True
+
+
+def _timing_bound(codes, pool):
+    """An adversary can keep the larger half of one interval per answer.
+
+    If a rival copies all informative answers, at least one separate question
+    must distinguish it. First-disagreement questions have a common prefix.
+    """
+    best = None
+    for family in pool:
+        rank, bounds = family["rank"], family["ranges"]
+        if codes[rank]["family"] != "timed" or family["remaining"] == 1:
+            continue
+        steps = sum((hi - lo).bit_length() for lo, hi in bounds.values())
+        rival = next((f["rank"] for f in pool if f["rank"] != rank and
+                      _copies_timing(codes[rank], bounds, codes[f["rank"]], f["ranges"])), None)
+        depth = steps + int(rival is not None)
+        if best is None or depth > best["depth"]:
+            best = dict(rank=rank, intervals=steps, rival=rival, depth=depth)
+    return best
+
+
 def extend(laws, target, question, value):
     """Include accepted histories when locating the first gap in later questions."""
     if value == "exclude":
@@ -78,7 +138,7 @@ def extend(laws, target, question, value):
 def build(first, laws, target, codes, excluded, depth, slots, *, budget=MAX_POLICY_CELLS):
     """Expand only predicted numeric answers. New exclusions require a fresh tree."""
     total = first["remaining"]
-    if total > MAX_PROGRAMS:
+    if total > _capacity(codes, first["structures"]):
         return dict(state="limited", reason="Too many programs to replay a complete tree."), None
     used = first["cells"]
     limited = dict(state="limited", reason="The decision tree exceeded its symbolic budget.")
@@ -123,6 +183,9 @@ def build(first, laws, target, codes, excluded, depth, slots, *, budget=MAX_POLI
                    histogram={str(k): counts[k] for k in sorted(counts)})
     if not unresolved:
         lower = _lower_bound(codes, first["structures"], total)
+        if witness := _timing_bound(codes, first["structures"]):
+            summary["timing_bound"] = witness
+            lower = max(lower, witness["depth"])
         summary.update(worst_case=max(counts), lower_bound=lower, optimal=lower == max(counts))
     return summary, nodes
 
@@ -131,7 +194,7 @@ def basis(rounds, record, codes, initial):
     """Cover every alternative with at least one recorded history that rejects it."""
     answers = [(before, after["decision"]) for before, after in zip(rounds, [*rounds[1:], record])
                if "law" in after["decision"]]
-    if sum(f["remaining"] for f in initial) > MAX_PROGRAMS or len(answers) > 16:
+    if sum(f["remaining"] for f in initial) > _capacity(codes, initial) or len(answers) > 16:
         return []
     masks, goal, accepted = [0] * len(answers), 0, []
     for i, (rank, values, code) in enumerate(programs(codes, initial)):
