@@ -140,6 +140,10 @@ with `python scripts/interview.py @inputs --induce target/timer-rules --run`.
 The surviving design warns after 100 µs. A second design can warn 89 µs
 earlier and still satisfy every answer.
 
+To determine the cutoff while keeping this design's state updates fixed,
+start a [deadline interview](deadlines.md). Use a separate output directory
+so the original questions, answers and evidence stay intact.
+
 ## Check which decisions still matter
 
 The interview also asks what would happen if you removed each numeric

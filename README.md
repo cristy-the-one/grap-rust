@@ -96,6 +96,11 @@ Four quiet answers support a rule about sampling while disarmed. They
 still allow two timers that warn after 11 µs and 100 µs respectively.
 Grap builds both, finds where they disagree and tests the boundaries on Rust.
 
+**Find the deadline** with a [deadline interview](docs/deadlines.md).
+The same timer logic admits 90 integer cutoffs. A sample 55 µs after arming
+splits them 45 to 45. Grap can identify any one of them in at most seven
+binary answers and show when an excluded delay makes that impossible.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

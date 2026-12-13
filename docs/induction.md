@@ -87,6 +87,10 @@ intermediate cutoff agrees wherever the two endpoints agree. The
 independent [fuller table](../examples/restart-timer/rules.json) contains
 the 99 µs check. It rejects the early timer.
 
+If the deadline is unknown, start a [deadline interview](deadlines.md)
+from round five. The first question divides the 90 possible cutoffs
+evenly. Either predicted answer leaves 45 possibilities.
+
 ## How Grap challenges a rule
 
 1. **Find the last known state.** Follow the chosen table from startup

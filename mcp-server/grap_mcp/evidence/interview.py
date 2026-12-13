@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -164,7 +165,9 @@ def _record_decisions(folder, report, history, record):
 
 
 @dataclass
-class Session:
+class Transcript(ABC):
+    """Share the decision protocol and commit each verified round atomically."""
+
     project: CargoProject
     profile: Path
     rules: Path
@@ -174,11 +177,29 @@ class Session:
     definitions: list
     excluded: list
     rounds: list
-    catalog: dict = field(default_factory=dict)
 
     @property
     def current(self):
         return self.rounds[-1] if self.rounds else None
+
+    def resume(self):
+        for folder in sorted(self.root.glob("round-*"), key=lambda f: (len(f.name), f.name)):
+            if folder.name != f"round-{len(self.rounds) + 1:03d}":
+                raise ValueError("missing or unexpected interview round")
+            self._accept(folder)
+        return self
+
+    @abstractmethod
+    def _remember(self, folder, record):
+        """Check or index the result while replaying the transcript."""
+
+    @abstractmethod
+    def _build(self, folder, record, timeout):
+        """Fill in this round's evidence and decision options."""
+
+    @abstractmethod
+    def _render(self, record):
+        """Render a review for the newly sealed round."""
 
     def _accept(self, folder):
         if folder.is_symlink() or not folder.is_dir() or folder.resolve().parent != self.root:
@@ -200,7 +221,9 @@ class Session:
                 raise ValueError("inconsistent decision in interview history")
         if _read(folder / "laws.json") != self._document(self.definitions):
             raise ValueError("the saved suite differs from the interview decisions")
-        interview_audit.remember(self.catalog, _read(folder / "check/challenge.json"), record["number"])
+        if record["excluded"] != self.excluded:
+            raise ValueError("the saved exclusions differ from the interview decisions")
+        self._remember(folder, record)
         self.rounds.append(dict(record, key=seal[:12], seal=seal, folder=folder.name))
 
     def _document(self, definitions):
@@ -239,33 +262,47 @@ class Session:
         with TemporaryDirectory(dir=self.root, prefix="building-") as work:
             folder = Path(work) / dest.name
             folder.mkdir()
-            path = folder / "laws.json"
-            save(path, self._document(definitions))
-            check = folder / "check"
-            report = challenge(self.project, self.profile, path, check, run=True, timeout=timeout,
-                               synthesis_limit=ctx["limit"], proof_limit=ctx["proof_limit"],
-                               adequacy_depth=ctx["depth"], interview=dict(law=ctx["law"], excluded=excluded))
-            if report["profile"]["sha256"] != ctx["profile"] or report["rules"]["sha256"] != digest(path.read_bytes()):
-                raise ValueError("interview inputs changed during verification")
-            record = _summary(report, previous, decision)
-            record.update(number=number, context=ctx, previous=previous["seal"] if previous else None,
-                          excluded=excluded, laws=len(definitions))
-            if decision:
-                catalog = self.catalog.copy()
-                interview_audit.remember(catalog, report, number)
-                decisions = [r["decision"] for r in self.rounds[1:]] + [decision]
-                record["audit"] = interview_audit.audit(catalog, decisions, report["laws"])
-            _record_decisions(check / "evidence/graph", report, self.rounds, record)
-            save(check / "challenge.json", report)
-            (check / "review.html").write_text(render_challenge(report), encoding="utf-8", newline="")
+            save(folder / "laws.json", self._document(definitions))
+            record = dict(number=number, context=ctx, previous=previous["seal"] if previous else None,
+                          decision=decision, excluded=excluded, laws=len(definitions))
+            self._build(folder, record, timeout)
             save(folder / "round.json", record)
             seal = _fingerprint(folder)
             (folder / "seal.txt").write_text(seal, encoding="ascii")
-            page = render_interview(self.rounds, dict(record, key=seal[:12]))
+            page = self._render(dict(record, key=seal[:12]))
             (folder / "index.html").write_text(page, encoding="utf-8", newline="")
             folder.rename(dest)
         self._accept(dest)
         return self.current
+
+
+@dataclass
+class Session(Transcript):
+    catalog: dict = field(default_factory=dict)
+
+    def _remember(self, folder, record):
+        interview_audit.remember(self.catalog, _read(folder / "check/challenge.json"), record["number"])
+
+    def _render(self, record):
+        return render_interview(self.rounds, record)
+
+    def _build(self, folder, record, timeout):
+        ctx, decision = self.context, record["decision"]
+        path, check = folder / "laws.json", folder / "check"
+        report = challenge(self.project, self.profile, path, check, run=True, timeout=timeout,
+                           synthesis_limit=ctx["limit"], proof_limit=ctx["proof_limit"],
+                           adequacy_depth=ctx["depth"], interview=dict(law=ctx["law"], excluded=record["excluded"]))
+        if report["profile"]["sha256"] != ctx["profile"] or report["rules"]["sha256"] != digest(path.read_bytes()):
+            raise ValueError("interview inputs changed during verification")
+        record.update(_summary(report, self.current, decision))
+        if decision:
+            catalog = self.catalog.copy()
+            interview_audit.remember(catalog, report, record["number"])
+            decisions = [r["decision"] for r in self.rounds[1:]] + [decision]
+            record["audit"] = interview_audit.audit(catalog, decisions, report["laws"])
+        _record_decisions(check / "evidence/graph", report, self.rounds, record)
+        save(check / "challenge.json", report)
+        (check / "review.html").write_text(render_challenge(report), encoding="utf-8", newline="")
 
 
 def open_session(project, profile, rules, root, *, law=None, limit=8, depth=4, proof_limit=4096):
@@ -284,8 +321,4 @@ def open_session(project, profile, rules, root, *, law=None, limit=8, depth=4, p
     root = root.resolve()
     session = Session(project, profile, rules, root, context, laws[law],
                       [v["definition"] for v in laws.values()], [], [])
-    for folder in sorted(root.glob("round-*"), key=lambda f: (len(f.name), f.name)):
-        if folder.name != f"round-{len(session.rounds) + 1:03d}":
-            raise ValueError("missing or unexpected interview round")
-        session._accept(folder)
-    return session
+    return session.resume()

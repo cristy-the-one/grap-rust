@@ -12,6 +12,8 @@ sys.path.insert(0, str(HERE.parent / "mcp-server"))
 
 
 from grap_mcp.evidence.cargo_project import CargoProject  # noqa: E402
+from grap_mcp.evidence.deadline_review import interval, outlook, overview  # noqa: E402
+from grap_mcp.evidence.deadlines import open_deadlines  # noqa: E402
 from grap_mcp.evidence.induction import induce  # noqa: E402
 from grap_mcp.evidence.induction_probes import boundaries  # noqa: E402
 from grap_mcp.evidence.induction_review import describe  # noqa: E402
@@ -19,9 +21,7 @@ from grap_mcp.evidence.interview import decision_for, open_session  # noqa: E402
 from grap_mcp.evidence.interview_review import exclusion, label, ranks, word  # noqa: E402
 
 
-def _show(session):
-    row = session.current
-    print(f'\nRound {row["number"]}  {row["function"]}  {row["state"]}')
+def _designs(row):
     print(f'  Certified designs {len(row["designs"])}   Original {row["original"]}')
     if row["failures"]:
         print('  Failed laws  ' + ', '.join(row["failures"]))
@@ -30,10 +30,30 @@ def _show(session):
         if delta["unconfirmed"]:
             print(f'  Compatible but unconfirmed  {ranks(delta["unconfirmed"])}')
         print(f'  Certified again  {len(delta["retained"])}   New this round  {ranks(delta["new"])}')
-    print(f'  Review  {session.root / row["folder"] / "index.html"}')
     if audit := row.get("audit"):
         if audit["necessary"] and audit["sufficient"]:
             print(f'  Smallest answer set for the {audit["total"]} designs seen so far  {audit["necessary"]}')
+
+
+def _timing(row):
+    ctx = row["context"]
+    print(f'  Source round {ctx["origin"]}   Design #{ctx["design"]}   {overview(row)}')
+    print(f'  Compatible cutoff assignments in this model  {row["remaining"]}')
+    if outlook(row):
+        print(f'  {outlook(row)}')
+    if "boundaries" in row:
+        print(f'  Boundary answers  {row["boundaries"]["answers"]}')
+
+
+def _show(session):
+    row = session.current
+    print(f'\nRound {row["number"]}  {row["function"]}  {row["state"]}')
+    timing = row["context"].get("mode") == "deadlines"
+    if timing:
+        _timing(row)
+    else:
+        _designs(row)
+    print(f'  Review  {session.root / row["folder"] / "index.html"}')
     if row["state"] != "asking":
         print("  " + row["reason"])
         return
@@ -42,11 +62,16 @@ def _show(session):
     if q["history"]:
         prefix = ", ".join(f'{r["event"]}={r["expect"]}' for r in q["history"])
         print(f'  Entering an output also accepts the earlier results  {prefix}')
+    if timing:
+        print(f'  Clock reference {q["stored_us"]} us   Elapsed {q["age_us"]} us')
     print(f'  What should {q["event"]} return after {q["after_us"]} us?')
     for choice in q["choices"]:
-        print(f'    {label(choice)}')
+        suffix = (f'   cutoff {interval(choice["range_us"])} us   {choice["remaining"]} remaining'
+                  if timing else "")
+        print(f'    {label(choice)}{suffix}')
     print(f'    exclude  {exclusion(q)}')
-    print(f'  Any signed 32-bit output is allowed. At most {q["worst_case"]} current designs fit one value.')
+    unit = "cutoff assignments" if timing else "current designs"
+    print(f'  Any signed 32-bit output is allowed. At most {q["worst_case"]} {unit} fit one value.')
     print(f'  To answer once, add --run --answer {row["key"]}=VALUE')
 
 
@@ -93,7 +118,10 @@ def main(argv=None):
     mode.add_argument("--answer", metavar="KEY=VALUE", help="answer one pending question with an i32 or exclude")
     mode.add_argument("--induce", type=Path, metavar="OUT",
                       help="challenge general rules from saved answers in a new directory")
-    parser.add_argument("--round", type=int, help="use answers available by this round with --induce")
+    parser.add_argument("--deadlines", type=Path, metavar="OUT",
+                        help="continue a certified design in a separate deadline interview")
+    parser.add_argument("--design", type=int, help="certified rank in the source round for --deadlines")
+    parser.add_argument("--round", type=int, help="source round for --induce or --deadlines")
     parser.add_argument("--why", default="", help="record a reason for --answer")
     parser.add_argument("--json", action="store_true", help="print the current round as JSON")
     parser.add_argument("--depth", type=int, default=4, help="events per question (1-5)")
@@ -109,13 +137,30 @@ def main(argv=None):
         parser.error("building a round requires --run")
     if args.why and not args.answer:
         parser.error("--why needs --answer")
-    if args.round is not None and not args.induce:
-        parser.error("--round needs --induce")
+    if args.round is not None and not (args.induce or args.deadlines):
+        parser.error("--round needs --induce or --deadlines")
+    if args.induce and args.deadlines:
+        parser.error("choose either --induce or --deadlines")
+    if args.design is not None and not args.deadlines:
+        parser.error("--design needs --deadlines")
     try:
         session = open_session(CargoProject(args.project), args.profile, args.laws, args.session,
                                law=args.law, limit=args.limit, depth=args.depth, proof_limit=args.proof_limit)
         if args.induce:
             return _induce(session, args)
+        if args.deadlines:
+            session = open_deadlines(session, args.deadlines, number=args.round, rank=args.design)
+            if not session.current and not args.run:
+                preview = session.preview()
+                if args.json:
+                    print(json.dumps(preview, indent=2))
+                else:
+                    _timing(preview)
+                    if "question" in preview:
+                        print(f'  Predicted question  {word(preview["question"])}   Use --run to verify.')
+                    else:
+                        print(preview["reason"])
+                return 2 if preview["state"] == "incomplete" else 0
         if not session.current and not args.run:
             preview = dict(state="preview", context=session.context, laws=len(session.definitions))
             print(json.dumps(preview) if args.json else
