@@ -2,31 +2,17 @@
 
 from __future__ import annotations
 
-from difflib import unified_diff
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pygrap
 
 from .cargo_impact import load_links
-from .cargo_project import CargoProject, digest
+from .cargo_project import CargoProject, digest, source_patch
 from .impact_archive import read_campaign
 from .impact_campaign import campaign, save
 from .impact_candidates import materialize, propose
 from .impact_history import compare, regression_scope
-
-
-def _patch(project, replacements):
-    """Produce a Git patch using repo-relative names and normalized text lines."""
-    pieces = []
-    for path, data in sorted(replacements.items()):
-        if any(c in path for c in '\r\n\t"\\'):
-            raise ValueError("unsupported patch filename")
-        before = project.files[path].decode().replace("\r\n", "\n").splitlines(keepends=True)
-        after = data.decode().replace("\r\n", "\n").splitlines(keepends=True)
-        for line in unified_diff(before, after, "a/" + path, "b/" + path):
-            pieces.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
-    return "".join(pieces).encode()
 
 
 def _same_experiment(current, fresh):
@@ -182,7 +168,7 @@ def repair(project, profile, baseline, current, folder, *, reference=None, ref=N
             or digest(profile.read_bytes()) != source["sha256"]):
         raise ValueError("the working tree or profile changed during verification")
 
-    patch = _patch(project, replacements)
+    patch = source_patch(project, replacements)
     _record(result, fresh, output)
     if patch:
         (folder / "verified.patch").write_bytes(patch)

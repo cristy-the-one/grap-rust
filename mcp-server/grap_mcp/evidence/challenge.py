@@ -11,6 +11,7 @@ from .cargo_impact import ImpactGraph, load_links
 from .cargo_laws import SOURCE, TARGET, compile_laws, write_suite
 from .cargo_project import digest
 from .cargo_runner import run_original
+from .diagnosis import diagnose as diagnose_failures, record_diagnosis
 from .impact_archive import read_campaign
 from .impact_campaign import campaign, save
 from .law_verdict import outcome as _outcome
@@ -50,8 +51,10 @@ def _record(result, nodes, folder):
             graph.add_edge(node, witness, 1.0, {"role": "violated_by", "observation": example["observed"],
                                               "line": example["line"]})
             reduced = law.get("reduction")
+            parent = witness
             if reduced and reduced["confirmed"]:
                 trace = reduced["node"] = graph.add_node(key, "RegressionTrace")
+                parent = trace
                 graph.add_edge(witness, trace, 1.0, {"role": "reproduced_by", "status": reduced["status"]})
                 previous = trace
                 for i, event in enumerate(reduced["steps"], 1):
@@ -60,6 +63,7 @@ def _record(result, nodes, folder):
                                                         "us": str(event["us"]), "state": event["from"],
                                                         "expected": event["expect"]})
                     previous = step
+            record_diagnosis(graph, parent, law.get("diagnosis"))
     for row in result["measurements"]:
         for detection in row["detections"]:
             node = result["laws"][detection["law"]]["node"]
@@ -96,10 +100,12 @@ def _status(result, report, generated, checks):
 
 
 def challenge(project, profile, rules, folder, *, run=False, mutate=(), template=None, limit=16, timeout=10,
-              shrink_limit=32):
+              shrink_limit=32, diagnose=False, diagnosis_limit=8):
     """Build a test-only candidate and keep its observations separate from injected edits."""
     if type(shrink_limit) is not int or not 1 <= shrink_limit <= 512:
         raise ValueError("shrink limit must be between 1 and 512")
+    if type(diagnosis_limit) is not int or not 1 <= diagnosis_limit <= 32:
+        raise ValueError("diagnosis limit must be between 1 and 32")
     links, profile_ref = load_links(project, profile)
     laws, law_ref, rust = compile_laws(project, links, rules)
     generated = {law["test"]: key for key, law in laws.items()}
@@ -160,5 +166,8 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
         result["state"], result["exit_code"] = _status(result, report, generated, checks)
         if result["state"] == "counterexample":
             reduce_failures(project, links, result, folder, timeout, shrink_limit, report["lock_sha256"])
+    if diagnose:
+        lock = report.get("lock_sha256") if run else None
+        diagnose_failures(project, links, rules, result, checks, evidence, timeout, lock, diagnosis_limit)
     _record(result, nodes, evidence / "graph")
     return result

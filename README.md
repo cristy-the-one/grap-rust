@@ -61,7 +61,9 @@ The same workflow checks integer limits on a Rust library with an empty test lis
 
 **Reduce a stateful failure to a replayable test** with the
 [state machine guide](docs/state-machines.md). Start with a timer that warns
-early after a restart. Then try the model that exposed a stale text index
+early after a restart. Use [state diagnosis](docs/diagnosis.md) to trace
+the stale pulse to its last assignment and compare potential resets across
+all 81 histories. Then try the model that exposed a stale text index
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.
 

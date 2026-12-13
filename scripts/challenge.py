@@ -29,6 +29,10 @@ def main(argv=None):
     parser.add_argument("--limit", type=int, default=16, help="maximum number of edits")
     parser.add_argument("--shrink-limit", type=int, default=32,
                         help="maximum shorter histories to try per failing state machine (1-512)")
+    parser.add_argument("--diagnose", action="store_true",
+                        help="trace retained state and test individual resets in isolated copies with --run")
+    parser.add_argument("--diagnosis-limit", type=int, default=8,
+                        help="maximum reset candidates per failing state machine (1-32)")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per test execution")
     parser.add_argument("--json", action="store_true", help="print the complete challenge report")
     args = parser.parse_args(argv)
@@ -40,7 +44,7 @@ def main(argv=None):
             template = (HERE / "templates" / "impact_runtime.rs").read_text("utf-8")
         result = challenge(CargoProject(args.project), args.profile, args.laws, args.out, run=args.run,
                            mutate=args.mutate, template=template, limit=args.limit, timeout=args.timeout,
-                           shrink_limit=args.shrink_limit)
+                           shrink_limit=args.shrink_limit, diagnose=args.diagnose, diagnosis_limit=args.diagnosis_limit)
         save(args.out / "challenge.json", result)
         with (args.out / "review.html").open("x", encoding="utf-8", newline="") as file:
             file.write(render_challenge(result))
@@ -59,6 +63,14 @@ def main(argv=None):
             if reduced := law.get("reduction"):
                 print(f'    {reduced["status"]}  {reduced["original"]} to {len(reduced["steps"])} events')
                 print("    " + " -> ".join(f'{s["event"]}@{s["us"]}' for s in reduced["steps"]))
+            if diag := law.get("diagnosis"):
+                print(f'    Diagnosis  {diag["state"]}  {diag.get("reason", "")}'.rstrip())
+                for plan in diag.get("candidates", []):
+                    print(f'      {plan["rank"]}. {diag["path"]}:{plan["line"]}  {plan["event"]}  '
+                          f'{plan["field"]} = {plan["initial"]}  {plan["state"]}')
+                    if "patch" in plan:
+                        print(f'         First change at step {plan["first_difference"]}  '
+                              f'{args.out / "evidence" / plan["patch"]}')
         if "regression" in result:
             print(f'Replay laws  {args.out / result["regression"]["rules"]}')
         if rows := result["measurements"]:

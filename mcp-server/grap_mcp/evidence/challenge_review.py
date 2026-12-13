@@ -3,6 +3,7 @@
 from html import escape
 import json
 
+from .diagnosis_review import diagnosis_review
 from .review import _STYLE
 
 
@@ -100,6 +101,8 @@ def _law(key, law, claim):
            f'<h3>{escape(law["description"])}</h3><p>{escape(claim)}</p>'
            f'<p class="sub"><code>{escape(law["function"])}</code></p>')
     if law["kind"] == "state_machine":
+        if diagnosis := law.get("diagnosis"):
+            yield from diagnosis_review(diagnosis)
         yield from _machine(law, example)
     elif example:
         inputs = json.dumps(example["inputs"], sort_keys=True)

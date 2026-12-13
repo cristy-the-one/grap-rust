@@ -12,6 +12,7 @@ mod probe_sites;
 mod retrieval;
 mod rust_evidence;
 mod sharded_graph;
+mod state_sites;
 mod wire;
 
 pub use errors::GraphError;
@@ -47,6 +48,7 @@ fn pygrap(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(probe_sites::probe_sites, m)?)?;
     m.add_function(wrap_pyfunction!(cargo_facts::cargo_facts, m)?)?;
     m.add_function(wrap_pyfunction!(cargo_facts::cargo_test_layout, m)?)?;
+    m.add_function(wrap_pyfunction!(state_sites::state_sites, m)?)?;
 
     // Register wire submodule
     wire::register(m)?;

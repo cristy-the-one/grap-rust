@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from copy import copy
+from difflib import unified_diff
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 import re
@@ -15,6 +16,19 @@ import pygrap
 
 def digest(raw):
     return sha256(raw).hexdigest()
+
+
+def source_patch(project, replacements):
+    """Produce a Git patch using repo-relative names and normalized text lines."""
+    pieces = []
+    for path, data in sorted(replacements.items()):
+        if any(c in path for c in '\r\n\t"\\'):
+            raise ValueError("unsupported patch filename")
+        before = project.files[path].decode().replace("\r\n", "\n").splitlines(keepends=True)
+        after = data.decode().replace("\r\n", "\n").splitlines(keepends=True)
+        for line in unified_diff(before, after, "a/" + path, "b/" + path):
+            pieces.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
+    return "".join(pieces).encode()
 
 
 def snapshot_digest(hashes):
@@ -140,6 +154,23 @@ class CargoProject:
         if ({k: f["digest"] for k, f in self.functions.items()} !=
                 {k: f["digest"] for k, f in candidate.functions.items()}):
             raise ValueError("candidate changed a library function")
+        return candidate
+
+    def with_function_body(self, key, body):
+        """Reparse a temporary implementation experiment, confined to one function body."""
+        fn = self.functions[key]
+        path = fn["path"]
+        raw = self.files[path]
+        data = raw[:fn["entry"]] + body + raw[fn["exit"]:]
+        candidate = copy(self)
+        candidate.files = {**self.files, path: data}
+        candidate._index()
+        current = candidate.functions.get(key)
+        if (not current or current["entry"] != fn["entry"] or current["exit"] != fn["entry"] + len(body)
+                or candidate.functions.keys() != self.functions.keys()
+                or any(candidate.functions[k]["digest"] != f["digest"]
+                       for k, f in self.functions.items() if k != key)):
+            raise ValueError("experiment escaped the selected function body")
         return candidate
 
     def _index(self):

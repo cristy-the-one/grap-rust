@@ -116,6 +116,8 @@ def _trial(root, exe, case, active, timeout, folder, shift):
         env = dict(os.environ, GRAP_ACTIVE=active, GRAP_HITS=hits)
         env.pop("RUST_TEST_NOCAPTURE", None)
         args = [exe, "--exact", case["name"], "--color", "never", "--test-threads=1", "--format", "pretty"]
+        if case.get("show_output"):
+            args.append("--show-output")
         try:
             result = subprocess.run(args, cwd=root, stdin=subprocess.DEVNULL, capture_output=True,
                                     timeout=timeout, env=env)

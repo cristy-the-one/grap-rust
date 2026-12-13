@@ -45,6 +45,10 @@ The active session is 99 µs old. The implementation uses the previous
 session's pulse at 2 µs and computes 102 µs instead. The test identifies
 an early warning at the sample. It cannot say exactly when the output changed.
 
+Add `--diagnose` to the executed challenge to [trace the retained pulse](diagnosis.md).
+Grap checks changes at disarm, arm and sample in separate builds, then
+exports a patch for each reset that passes all the checks.
+
 ### Replay on a correction
 
 Make a separate copy of the demo and clear the stored pulse on disarm.

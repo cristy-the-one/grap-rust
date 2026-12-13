@@ -355,7 +355,7 @@ def write_suite(folder, project, laws, rust):
         target.write_bytes(project.files[path])
 
 
-def compile_laws(project, links, path):
+def compile_laws(project, links, path, *, expand_replays=False):
     doc, source = _document(path, "laws")
     if doc["project"] != project.package or not _IDENT.fullmatch(project.package.replace("-", "_")):
         raise ValueError("expected the current Cargo package and a conventional crate name")
@@ -386,6 +386,8 @@ def compile_laws(project, links, path):
             description, cases, code = _integer(rule, function)
         elif kind == "state_machine":
             function = ", ".join(functions)
+            if expand_replays:
+                rule.pop("replay", None)
             cases, metadata = compile_machine(project, functions, rule)
             description = "Each legal event must return the value specified by its transition."
             code = rust_body(metadata["driver"], cases)
