@@ -27,6 +27,7 @@ def _recheck(suite, project, result, data, plan):
     state_certificate.check(doc, project, suite.laws, result["rules"], result["profile"], source, patch)
     if doc["function"] != data["function"] or doc["controller"] != state_certificate.program(plan):
         raise ValueError("the certificate covers a different controller")
+    return doc
 
 
 def _word(probe):
@@ -86,6 +87,9 @@ def assess(suite, project, result, data, layout, plans, folder, *, interview=Non
         answers = _answers(suite, project, target, trial["probes"], questions, folder)
         trial.update(state="confirmed", questions=questions, answers=answers)
         observe_original(suite, project, folder / "original", trial)
+        original = trial["original"]
+        if original["state"] == "measured":
+            original["matches"] = [rank for a in answers if a["values"] == original["values"] for rank in a["ranks"]]
     except (ValueError, OSError) as exc:
         trial.update(state="incomplete", reason=str(exc))
 

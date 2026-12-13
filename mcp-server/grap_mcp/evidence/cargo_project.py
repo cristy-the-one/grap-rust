@@ -14,6 +14,9 @@ import tomllib
 import pygrap
 
 
+_RUST_AREAS = ("src", "tests", "examples", "benches")
+
+
 def digest(raw):
     return sha256(raw).hexdigest()
 
@@ -74,7 +77,7 @@ def _snapshot(root):
     for folder in roots:
         if (folder / "build.rs").exists():
             add(folder / "build.rs")
-        for area in ("src", "tests", "examples", "benches"):
+        for area in _RUST_AREAS:
             directory = folder / area
             if directory.exists() and directory.resolve() != directory:
                 raise ValueError(f"linked project directory {directory}")
@@ -135,6 +138,15 @@ class CargoProject:
         self.root = root.resolve(strict=True)
         self.package, self.files = _snapshot(self.root)
         self._index()
+
+    def check_evidence_dir(self, folder):
+        """A report can contain Rust files that would change the next snapshot."""
+        folder = folder.resolve()
+        for name in self.files:
+            if Path(name).name == "Cargo.toml":
+                package = (self.root / name).parent
+                if any(folder.is_relative_to(package / area) for area in _RUST_AREAS):
+                    raise ValueError("store evidence outside Cargo source directories")
 
     def with_test_sources(self, replacements):
         """Parse a separate candidate snapshot, retaining the original build inputs."""

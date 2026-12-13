@@ -91,6 +91,11 @@ the updated laws and asks the next question using newly certified designs.
 Saying the timer should stay quiet at startup leads to a question about
 early pulses. Requiring a warning leads to a question about time zero.
 
+**Turn answers into candidate rules** with [requirement induction](docs/induction.md).
+Four quiet answers support a rule about sampling while disarmed. They
+still allow two timers that warn after 11 µs and 100 µs respectively.
+Grap builds both, finds where they disagree and tests the boundaries on Rust.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

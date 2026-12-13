@@ -218,6 +218,7 @@ class Session:
 
     def advance(self, answer=None, why="", *, timeout=10):
         """Publish a complete new round or leave the previous round current."""
+        self.project.check_evidence_dir(self.root)
         previous = self.current
         definitions, excluded = self.definitions.copy(), self.excluded.copy()
         decision = None

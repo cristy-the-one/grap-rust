@@ -12,6 +12,9 @@ sys.path.insert(0, str(HERE.parent / "mcp-server"))
 
 
 from grap_mcp.evidence.cargo_project import CargoProject  # noqa: E402
+from grap_mcp.evidence.induction import induce  # noqa: E402
+from grap_mcp.evidence.induction_probes import boundaries  # noqa: E402
+from grap_mcp.evidence.induction_review import describe  # noqa: E402
 from grap_mcp.evidence.interview import decision_for, open_session  # noqa: E402
 from grap_mcp.evidence.interview_review import exclusion, label, ranks, word  # noqa: E402
 
@@ -47,6 +50,36 @@ def _show(session):
     print(f'  To answer once, add --run --answer {row["key"]}=VALUE')
 
 
+def _induce(session, args):
+    result = induce(session, args.induce, number=args.round, run=args.run, timeout=args.timeout)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f'Round {result["round"]}  {result["state"]}  {len(result["designs"])} designs')
+        if "reason" in result:
+            print(result["reason"])
+        for rule in result["rules"]:
+            print(f'  R{rule["number"]}  {rule["state"]}  {describe(result, rule)}')
+        verb = "returned" if result["state"] == "measured" else "predicts"
+        for claim in result["claims"]:
+            if w := claim.get("witness"):
+                print(f'  H{claim["number"]} refuted  {word(w)}  design #{w["rank"]} '
+                      f'{verb} {w["actual"]}, expected {w["expected"]}')
+        shown = set()
+        for c in result["comparisons"]:
+            if c["state"] == "incomplete":
+                print(f'  Incomplete timing comparison for designs {c["ranks"]}')
+            for n in boundaries(c):
+                if n in shown:
+                    continue
+                probe = result["probes"][n - 1]
+                print(f'  Open timing decision  {word(probe)}  designs {c["ranks"]} '
+                      f'give {c["predicted"]}  {c["state"]}')
+                shown.add(n)
+        print(f'Review  {args.induce / "index.html"}')
+    return 2 if result["state"] == "incomplete" else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
@@ -58,6 +91,9 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--interactive", action="store_true", help="ask one question at a time until paused")
     mode.add_argument("--answer", metavar="KEY=VALUE", help="answer one pending question with an i32 or exclude")
+    mode.add_argument("--induce", type=Path, metavar="OUT",
+                      help="challenge general rules from saved answers in a new directory")
+    parser.add_argument("--round", type=int, help="use answers available by this round with --induce")
     parser.add_argument("--why", default="", help="record a reason for --answer")
     parser.add_argument("--json", action="store_true", help="print the current round as JSON")
     parser.add_argument("--depth", type=int, default=4, help="events per question (1-5)")
@@ -73,9 +109,13 @@ def main(argv=None):
         parser.error("building a round requires --run")
     if args.why and not args.answer:
         parser.error("--why needs --answer")
+    if args.round is not None and not args.induce:
+        parser.error("--round needs --induce")
     try:
         session = open_session(CargoProject(args.project), args.profile, args.laws, args.session,
                                law=args.law, limit=args.limit, depth=args.depth, proof_limit=args.proof_limit)
+        if args.induce:
+            return _induce(session, args)
         if not session.current and not args.run:
             preview = dict(state="preview", context=session.context, laws=len(session.definitions))
             print(json.dumps(preview) if args.json else

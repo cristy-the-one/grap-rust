@@ -135,6 +135,11 @@ $proof = "$dir/check/evidence/$($last.designs[0].certificate)"
 python scripts/check_certificate.py $timer --profile "$timer/links.json" --laws "$dir/laws.json" --certificate $proof
 ```
 
+To see which answers generalize, [challenge the proposed rules](induction.md)
+with `python scripts/interview.py @inputs --induce target/timer-rules --run`.
+The surviving design warns after 100 µs. A second design can warn 89 µs
+earlier and still satisfy every answer.
+
 ## Check which decisions still matter
 
 The interview also asks what would happen if you removed each numeric

@@ -238,9 +238,7 @@ def observe_original(suite, project, folder, trial):
         rows = run["responses"] = [_response(p, None, pairs[p["test"]], folder, suite.evidence) for p in probes]
         if any("actual" not in row for row in rows):
             raise ValueError("the original build did not reproduce every prefix and observation twice")
-        values = [row["actual"] for row in rows]
-        run.update(state="measured", values=values,
-                   matches=[rank for a in trial["answers"] if a["values"] == values for rank in a["ranks"]])
+        run.update(state="measured", values=[row["actual"] for row in rows])
     except (ValueError, OSError) as exc:
         run["reason"] = str(exc)
 
