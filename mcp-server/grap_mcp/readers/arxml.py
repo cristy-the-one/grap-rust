@@ -173,7 +173,7 @@ _MAX_ATTRIBUTE_DEPTH = 10
 _MAX_ATTRIBUTES = 300
 _LANGUAGE_TAG = re.compile(r"^L-\d+\Z")
 _FIVE_DIGIT_SCHEMA = re.compile(r"AUTOSAR_(\d{5})\.xsd\Z")
-_HYPHEN_SCHEMA = re.compile(r"AUTOSAR_(\d+(?:-\d+)+)\.xsd\Z")
+_HYPHEN_SCHEMA = re.compile(r"AUTOSAR_(\d+(?:-\d+)+)(?:_STRICT)?\.xsd\Z")
 # §7. Five-digit schema ids. Anything else in that shape is null.
 _RELEASE_BY_FIVE = {
     "00042": "R17-03",

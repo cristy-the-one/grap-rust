@@ -14,6 +14,10 @@ It uses synthetic data and runs without a model or a service.
 The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
 including ranking changes and the limits of sharded text scoring.
 
+**Check execution evidence** with the [evidence guide](docs/evidence.md).
+Trace one requirement through test definitions to CI results, compare cached
+and executed runs, or inspect a signal across separate AUTOSAR configurations.
+
 ## Architecture and project history
 
 Its architecture starts with [`core_graph_design.md`](./core_graph_design.md).

@@ -23,6 +23,7 @@ fn pygrap(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Register classes
     m.add_class::<retrieval::RetrievalQuery>()?;
+    m.add_class::<retrieval::PathStep>()?;
     m.add_class::<indexed_graph::IndexedKnowledgeGraph>()?;
     m.add_class::<indexed_graph::QueryResult>()?;
     m.add_class::<indexed_graph::MergeReport>()?;

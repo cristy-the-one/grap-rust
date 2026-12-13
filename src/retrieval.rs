@@ -13,6 +13,8 @@ use crate::{
 use std::collections::HashMap;
 
 mod scoring;
+mod trace;
+pub use trace::{PathReport, PathStep};
 
 /// A reusable request. The seed budget is per retrieval channel across the
 /// whole graph. The output limit never determines which seeds are scored.
@@ -194,7 +196,7 @@ pub struct RetrievalReport<'g, N> {
 impl IndexedKnowledgeGraph {
     /// Retrieve evidence using local node ids and borrowed payloads.
     pub fn retrieve(&self, query: &RetrievalQuery<'_>) -> RetrievalReport<'_, NodeId> {
-        let partition = Partition::new(self, None, query);
+        let partition = Partition::new(self, None, &EdgeRule::from(query));
         execute(&[partition], None, query, |id| id.local)
     }
 }
@@ -205,7 +207,7 @@ impl ShardRouter {
         let parts: Vec<_> = self
             .shards
             .iter()
-            .map(|s| Partition::new(&s.graph, Some(&s.ghost_edges), query))
+            .map(|s| Partition::new(&s.graph, Some(&s.ghost_edges), &EdgeRule::from(query)))
             .collect();
         execute(&parts, Some(self), query, |id| id)
     }
@@ -215,6 +217,26 @@ impl ShardedGraph {
     /// Retrieve across local and ghost edges using globally qualified ids.
     pub fn retrieve(&self, query: &RetrievalQuery<'_>) -> RetrievalReport<'_, GlobalNodeId> {
         self.router().retrieve(query)
+    }
+}
+
+// Named predicates are shared by ranked search and fixed-length path matching.
+// Each partition translates the same rule into its own local property tags.
+struct EdgeRule<'a> {
+    incoming: bool,
+    min_strength: f64,
+    filters: &'a [(String, PropertyFilter)],
+    weight: Option<&'a String>,
+}
+
+impl<'a> From<&'a RetrievalQuery<'_>> for EdgeRule<'a> {
+    fn from(q: &'a RetrievalQuery<'_>) -> Self {
+        Self {
+            incoming: q.incoming,
+            min_strength: q.min_strength,
+            filters: &q.filters,
+            weight: q.weights.traversal_weight_property.as_ref(),
+        }
     }
 }
 
@@ -230,7 +252,7 @@ impl<'g> Partition<'g> {
     fn new(
         graph: &'g IndexedKnowledgeGraph,
         ghosts: Option<&'g HashMap<u32, Vec<GhostEdge>>>,
-        q: &RetrievalQuery<'_>,
+        q: &EdgeRule<'_>,
     ) -> Self {
         let registry = &graph.graph.properties;
         let mut mask = 0;
@@ -243,11 +265,7 @@ impl<'g> Partition<'g> {
                 Some((tag, filter.clone()))
             })
             .collect();
-        let weight = q
-            .weights
-            .traversal_weight_property
-            .as_ref()
-            .and_then(|name| registry.get_tag(name));
+        let weight = q.weight.and_then(|name| registry.get_tag(name));
         Self {
             graph,
             ghosts,
@@ -388,7 +406,7 @@ impl Hop {
 fn expand(
     parts: &[Partition<'_>],
     router: Option<&ShardRouter>,
-    q: &RetrievalQuery<'_>,
+    q: &EdgeRule<'_>,
     node: GlobalNodeId,
     push: &mut dyn FnMut(GlobalNodeId, f64, Hop),
 ) {
@@ -434,8 +452,8 @@ fn expand(
             ghost.strength,
             &ghost.properties,
             q.min_strength,
-            &q.filters,
-            q.weights.traversal_weight_property.as_ref(),
+            q.filters,
+            q.weight,
         ) {
             router.telemetry.record_remote_fetch(false);
             push(
@@ -496,12 +514,13 @@ fn execute<'g, N: Copy>(
         }
         None => Stop::Count(usize::MAX),
     };
+    let rule = EdgeRule::from(q);
     let (mut routes, paths) = walk(
         seeds.keys().copied(),
         q.max_depth,
         stop,
         router.map(|r| r.telemetry.as_ref()),
-        |node, push| expand(parts, router, q, node, push),
+        |node, push| expand(parts, router, &rule, node, push),
     );
     if let Some(n) = q.max_neighbors {
         let budget = seeds.len().saturating_add(n);

@@ -78,26 +78,7 @@ impl RetrievalQuery {
                 "weights must be finite and nonnegative",
             ));
         }
-        let mut filters: Vec<_> = required_properties
-            .into_iter()
-            .map(|name| (name, PropertyFilter::Exists))
-            .collect();
-        if let Some(dict) = edge_equals {
-            for (name, value) in dict.iter() {
-                filters.push((
-                    name.extract()?,
-                    PropertyFilter::Equals(py_to_property_value(&value)?),
-                ));
-            }
-        }
-        for (name, (min, max)) in edge_ranges.unwrap_or_default() {
-            if !min.is_finite() || !max.is_finite() || min > max {
-                return Err(PyValueError::new_err(format!(
-                    "invalid numeric range for {name}"
-                )));
-            }
-            filters.push((name, PropertyFilter::Range { min, max }));
-        }
+        let filters = edge_filters(required_properties, edge_equals, edge_ranges)?;
         let weights = HybridWeights {
             text: text_weight,
             vector: vector_weight,
@@ -163,33 +144,115 @@ pub fn to_python<'py, N: Copy, I: IntoPyObject<'py>>(
         row.set_item("centrality_score", hit.centrality_score)?;
         row.set_item("fused_score", hit.fused_score)?;
         row.set_item("channel_ranks", hit.channel_ranks)?;
-        let path = PyList::empty(py);
-        for hop in hit.path {
-            let edge = PyDict::new(py);
-            edge.set_item("from", id(hop.from))?;
-            edge.set_item("to", id(hop.to))?;
-            edge.set_item("reversed", hop.reversed)?;
-            edge.set_item("edge_id", hop.edge_id.map(|eid| eid.0))?;
-            edge.set_item("strength", hop.strength)?;
-            edge.set_item("weight", hop.weight)?;
-            let properties = PyDict::new(py);
-            for (key, value) in hop.properties {
-                if properties.contains(key)? {
-                    continue;
-                }
-                match value {
-                    PropertyValue::Label(v) => properties.set_item(key, v)?,
-                    PropertyValue::Int(v) => properties.set_item(key, *v)?,
-                    PropertyValue::Float(v) => properties.set_item(key, *v)?,
-                    PropertyValue::Bool(v) => properties.set_item(key, *v)?,
-                }
-            }
-            edge.set_item("properties", properties)?;
-            path.append(edge)?;
-        }
-        row.set_item("path", path)?;
+        row.set_item("path", path_to_python(py, hit.path, &id)?)?;
         hits.append(row)?;
     }
     output.set_item("hits", hits)?;
+    Ok(output)
+}
+
+fn edge_filters(
+    required_properties: Vec<String>,
+    edge_equals: Option<&Bound<'_, PyDict>>,
+    edge_ranges: Option<BTreeMap<String, (f64, f64)>>,
+) -> PyResult<Vec<(String, PropertyFilter)>> {
+    let mut filters: Vec<_> = required_properties
+        .into_iter()
+        .map(|name| (name, PropertyFilter::Exists))
+        .collect();
+    if let Some(dict) = edge_equals {
+        for (name, value) in dict.iter() {
+            filters.push((
+                name.extract()?,
+                PropertyFilter::Equals(py_to_property_value(&value)?),
+            ));
+        }
+    }
+    for (name, (min, max)) in edge_ranges.unwrap_or_default() {
+        if !min.is_finite() || !max.is_finite() || min > max {
+            return Err(PyValueError::new_err(format!(
+                "invalid numeric range for {name}"
+            )));
+        }
+        filters.push((name, PropertyFilter::Range { min, max }));
+    }
+
+    Ok(filters)
+}
+
+/// A single typed hop for trace_paths. label constrains the reached node.
+#[pyclass(frozen)]
+#[derive(Clone)]
+pub struct PathStep(pub grap::PathStep);
+
+#[pymethods]
+impl PathStep {
+    #[new]
+    #[pyo3(signature = (*, incoming=false, label=None, required_properties=vec![], edge_equals=None, edge_ranges=None, min_strength=0.0))]
+    fn new(
+        incoming: bool,
+        label: Option<String>,
+        required_properties: Vec<String>,
+        edge_equals: Option<&Bound<'_, PyDict>>,
+        edge_ranges: Option<BTreeMap<String, (f64, f64)>>,
+        min_strength: f64,
+    ) -> PyResult<Self> {
+        if !min_strength.is_finite() {
+            return Err(PyValueError::new_err("min_strength must be finite"));
+        }
+        Ok(Self(grap::PathStep {
+            incoming,
+            label,
+            min_strength,
+            filters: edge_filters(required_properties, edge_equals, edge_ranges)?,
+        }))
+    }
+}
+
+fn path_to_python<'py, N: Copy, I: IntoPyObject<'py>>(
+    py: Python<'py>,
+    hops: Vec<grap::EvidenceHop<'_, N>>,
+    id: &impl Fn(N) -> I,
+) -> PyResult<Bound<'py, PyList>> {
+    let path = PyList::empty(py);
+    for hop in hops {
+        let edge = PyDict::new(py);
+        edge.set_item("from", id(hop.from))?;
+        edge.set_item("to", id(hop.to))?;
+        edge.set_item("reversed", hop.reversed)?;
+        edge.set_item("edge_id", hop.edge_id.map(|eid| eid.0))?;
+        edge.set_item("strength", hop.strength)?;
+        edge.set_item("weight", hop.weight)?;
+        let properties = PyDict::new(py);
+        for (key, value) in hop.properties {
+            if properties.contains(key)? {
+                continue;
+            }
+            match value {
+                PropertyValue::Label(v) => properties.set_item(key, v)?,
+                PropertyValue::Int(v) => properties.set_item(key, *v)?,
+                PropertyValue::Float(v) => properties.set_item(key, *v)?,
+                PropertyValue::Bool(v) => properties.set_item(key, *v)?,
+            }
+        }
+        edge.set_item("properties", properties)?;
+        path.append(edge)?;
+    }
+
+    Ok(path)
+}
+
+pub fn paths_to_python<'py, N: Copy, I: IntoPyObject<'py>>(
+    py: Python<'py>,
+    report: grap::PathReport<'_, N>,
+    id: impl Fn(N) -> I,
+) -> PyResult<Bound<'py, PyDict>> {
+    let output = PyDict::new(py);
+    let paths = PyList::empty(py);
+    for path in report.paths {
+        paths.append(path_to_python(py, path, &id)?)?;
+    }
+    output.set_item("paths", paths)?;
+    output.set_item("widths", report.widths)?;
     Ok(output)
 }

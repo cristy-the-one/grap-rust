@@ -162,6 +162,32 @@ impl ShardedGraph {
         self.inner.cleanup_ghost_edges();
     }
 
+    /// Match all typed paths from an exact node. Returns paths and per-step widths.
+    /// Raises GraphError on a missing start or if the hop budget would be exceeded.
+    #[pyo3(signature = (start, steps, *, max_hops=100_000))]
+    fn trace_paths<'py>(
+        &self,
+        py: Python<'py>,
+        start: (u16, u32),
+        steps: Vec<crate::retrieval::PathStep>,
+        max_hops: usize,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let steps: Vec<_> = steps.into_iter().map(|s| s.0).collect();
+        let report = py
+            .allow_threads(|| {
+                self.inner.trace_paths(
+                    GlobalNodeId {
+                        shard: ShardId(start.0),
+                        local: NodeId(start.1),
+                    },
+                    &steps,
+                    max_hops,
+                )
+            })
+            .map_err(to_py_err)?;
+        crate::retrieval::paths_to_python(py, report, |node| (node.shard.0, node.local.0))
+    }
+
     /// Retrieve a dictionary containing ranked hits, per-hop evidence and query stats.
     fn retrieve<'py>(
         &self,

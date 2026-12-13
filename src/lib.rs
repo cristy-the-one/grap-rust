@@ -84,7 +84,10 @@ pub use graph::{KnowledgeGraph, NodeIntegrity};
 pub use ids::{EdgeId, NodeId, PropertyTag};
 pub use properties::{PropertyFilter, PropertyRegistry, PropertyValue};
 pub use query::{GraphQuery, QueryBuilder, QueryResult};
-pub use retrieval::{EvidenceHop, RetrievalHit, RetrievalQuery, RetrievalReport, RetrievalStats};
+pub use retrieval::{
+    EvidenceHop, PathReport, PathStep, RetrievalHit, RetrievalQuery, RetrievalReport,
+    RetrievalStats,
+};
 
 // Index types (always available – makes the engine truly useful)
 pub use index::{
