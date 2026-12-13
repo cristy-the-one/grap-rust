@@ -63,7 +63,9 @@ The same workflow checks integer limits on a Rust library with an empty test lis
 [state machine guide](docs/state-machines.md). Start with a timer that warns
 early after a restart. Use [state diagnosis](docs/diagnosis.md) to trace
 the stale pulse to its last assignment and compare potential resets across
-all 81 histories. Then try the model that exposed a stale text index
+all 81 histories. [Ask what happens while disarmed](docs/distinguish.md)
+to find the single sample time that separates two passing fixes in this experiment.
+Then try the model that exposed a stale text index
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.
 

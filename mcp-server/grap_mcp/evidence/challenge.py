@@ -100,12 +100,14 @@ def _status(result, report, generated, checks):
 
 
 def challenge(project, profile, rules, folder, *, run=False, mutate=(), template=None, limit=16, timeout=10,
-              shrink_limit=32, diagnose=False, diagnosis_limit=8):
+              shrink_limit=32, diagnose=False, diagnosis_limit=8, distinguish=False, probe_limit=32):
     """Build a test-only candidate and keep its observations separate from injected edits."""
     if type(shrink_limit) is not int or not 1 <= shrink_limit <= 512:
         raise ValueError("shrink limit must be between 1 and 512")
     if type(diagnosis_limit) is not int or not 1 <= diagnosis_limit <= 32:
         raise ValueError("diagnosis limit must be between 1 and 32")
+    if type(probe_limit) is not int or not 1 <= probe_limit <= 128:
+        raise ValueError("probe limit must be between 1 and 128")
     links, profile_ref = load_links(project, profile)
     laws, law_ref, rust = compile_laws(project, links, rules)
     generated = {law["test"]: key for key, law in laws.items()}
@@ -166,8 +168,9 @@ def challenge(project, profile, rules, folder, *, run=False, mutate=(), template
         result["state"], result["exit_code"] = _status(result, report, generated, checks)
         if result["state"] == "counterexample":
             reduce_failures(project, links, result, folder, timeout, shrink_limit, report["lock_sha256"])
-    if diagnose:
+    if diagnose or distinguish:
         lock = report.get("lock_sha256") if run else None
-        diagnose_failures(project, links, rules, result, checks, evidence, timeout, lock, diagnosis_limit)
+        diagnose_failures(project, links, rules, result, checks, evidence, timeout, lock, diagnosis_limit,
+                          probe_limit=probe_limit if distinguish else None)
     _record(result, nodes, evidence / "graph")
     return result

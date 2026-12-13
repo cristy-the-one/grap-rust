@@ -44,6 +44,9 @@ Line 15 uses the retained value in `unwrap_or`.
 The first **observed difference** with the leading candidate is step 3.
 The model specifies outputs. It does not prescribe a private field value
 while disarmed. Two different changes satisfy all 81 histories.
+With [`--distinguish`](distinguish.md), Grap tries an extra observation
+while the candidates disagree internally. The result is a question for the
+requirement owner, with a runnable suite for each observed answer.
 
 | Rank | Single change | Result |
 | ---: | --- | --- |

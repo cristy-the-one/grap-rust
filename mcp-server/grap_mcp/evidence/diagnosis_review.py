@@ -71,14 +71,86 @@ def _candidate(plan):
     yield '<p class="logs">' + ' · '.join(links) + '</p></article>'
 
 
+def _resets(data, ranks):
+    labels = []
+    for rank in ranks:
+        plan = data["candidates"][rank - 1]
+        labels.append(f'#{rank} · reset <code>{escape(plan["field"])}</code> on <code>{escape(plan["event"])}</code>')
+    return ", ".join(labels)
+
+
+def _probe_table(comparison, selected):
+    probes = sorted(comparison["probes"], key=lambda p: (p["prefix"], p["event"], p["us"]))
+    yield ('<div class="timeline"><table><thead><tr><th>After step</th><th>Event</th>'
+           '<th>Delay (µs)</th><th>Time (µs)</th>')
+    for run in comparison["runs"]:
+        yield f'<th>Reset #{run["rank"]}</th>'
+    yield '</tr></thead><tbody>'
+    for probe in probes:
+        css = ' class="mismatch"' if probe["number"] in selected else ""
+        yield (f'<tr{css}><td>{probe["prefix"]} · {escape(probe["state"])}</td>'
+               f'<td><code>{escape(probe["event"])}</code></td><td>{probe["after_us"]}</td><td>{probe["us"]}</td>')
+        for row in probe["responses"]:
+            value = row.get("actual", "Unconfirmed")
+            logs = " ".join(_link(log, str(i)) for i, log in enumerate(row["logs"], 1))
+            yield f'<td>{value} <small> · Logs {logs}</small></td>'
+        yield '</tr>'
+    yield '</tbody></table></div>'
+
+
+def _questions(data):
+    comparison = data["comparison"]
+    if "reason" in comparison:
+        yield f'<p>Comparison {escape(comparison["state"])} · {escape(comparison["reason"])}</p>'
+        return
+    selected = {q["probe"] for q in comparison["questions"]}
+    yield '<h3>Which behavior does the requirement allow?</h3>'
+    yield (f'<p>Grap tried {len(comparison["probes"])} of {comparison["available"]} proposed inputs '
+           'outside the model. These observations do not change the original verdict.</p>')
+    if comparison["inconclusive"]:
+        yield f'<p>Inconclusive probes · {comparison["inconclusive"]}</p>'
+    for question in comparison["questions"]:
+        probe = comparison["probes"][question["probe"] - 1]
+        prefix = data["baseline"]["rows"][:probe["prefix"]]
+        yield (f'<article><b>Open question · Probe {probe["number"]}</b>'
+               f'<p><code>{_events(prefix)}</code> → <strong>{escape(probe["event"])}@{probe["us"]} µs</strong></p>'
+               f'<p>May <code>{escape(probe["event"])}</code> occur {probe["after_us"]} µs later in state '
+               f'<code>{escape(probe["state"])}</code>? If permitted, what must it return?</p>')
+        for group in question["alternatives"]:
+            value = str(group["value"])
+            if group["label"]:
+                value = f'{escape(group["label"])} ({value})'
+            link = _link(group["law"], f'Try this expectation · {question["cases"]} cases'
+                         if question["includes_suite"] else 'Try this single case')
+            yield f'<p><strong>{value}</strong> · {_resets(data, group["ranks"])} · {link}</p>'
+        if not question["includes_suite"]:
+            yield '<p>The suite is at its size limit. Run the original laws separately.</p>'
+        yield ('<p class="sub">Each file tests one possible answer. The input may be forbidden, '
+               'or the required output may differ from every candidate.</p></article>')
+    if comparison.get("unseparated"):
+        yield (f'<p>Unresolved candidate pairs · {len(comparison["unseparated"])}. '
+               f'{escape(comparison["clarification"])}</p>')
+    if comparison["probes"]:
+        yield '<details><summary>Observed outputs and paired logs</summary><div class="history">'
+        yield from _probe_table(comparison, selected)
+        links = [_link(comparison["source"], "Generated probes")]
+        links.extend(_link(r["report"], f'Reset #{r["rank"]} evidence') for r in comparison["runs"])
+        yield '<p class="logs">' + ' · '.join(links) + '</p></div></details>'
+
+
 def diagnosis_review(data):
     if data["state"] == "planned":
         yield f'<p>State diagnosis planned for up to {data["limit"]} resets if this law fails.</p>'
+        if comparison := data.get("comparison"):
+            yield (f'<p>If multiple resets pass, compare up to {comparison["limit"]} inputs '
+                   'outside the model in an executed challenge.</p>')
         return
     if "reason" in data:
         yield f'<p>State diagnosis {escape(data["state"])} · {escape(data["reason"])}</p>'
         return
     plans = data["candidates"]
+    if "comparison" in data:
+        yield from _questions(data)
     if data["verified"]:
         yield from _comparison(data, plans[0])
     else:
@@ -87,7 +159,7 @@ def diagnosis_review(data):
            f'<p>Each edit was tested in a separate copy against the focused replay, '
            f'{data["cases"]} generated cases and any linked controls. The original source is unchanged.</p>')
     if data["verified"] > 1:
-        yield (f'<p>{data["verified"]} resets passed. These checks cannot distinguish them. '
+        yield (f'<p>{data["verified"]} resets passed the original checks. '
                'The ranking favors empty arms, then earlier changes.</p>')
     for plan in plans:
         yield from _candidate(plan)

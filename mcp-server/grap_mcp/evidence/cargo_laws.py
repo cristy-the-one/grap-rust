@@ -14,6 +14,7 @@ from .state_machine import compile_machine, rust_body
 TARGET = "grap_laws"
 SOURCE = f"tests/{TARGET}.rs"
 MAX_CASES = 512
+MAX_LAWS = 32
 _COMMON = "id requirement kind"
 _IDENT = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 
@@ -359,8 +360,8 @@ def compile_laws(project, links, path, *, expand_replays=False):
     doc, source = _document(path, "laws")
     if doc["project"] != project.package or not _IDENT.fullmatch(project.package.replace("-", "_")):
         raise ValueError("expected the current Cargo package and a conventional crate name")
-    if not isinstance(doc["laws"], list) or not 1 <= len(doc["laws"]) <= 32:
-        raise ValueError("expected 1 to 32 laws")
+    if not isinstance(doc["laws"], list) or not 1 <= len(doc["laws"]) <= MAX_LAWS:
+        raise ValueError(f"expected 1 to {MAX_LAWS} laws")
     laws, rust, total = {}, [], 0
     for rule in doc["laws"]:
         if not isinstance(rule, dict):
@@ -399,5 +400,8 @@ def compile_laws(project, links, path, *, expand_replays=False):
         test = f"{TARGET}::law_{key}"
         laws[key] = dict(requirement=req, kind=kind, description=description, function=function, test=test,
                          cases=cases, **metadata)
+        if expand_replays:
+            # Keep the exact expanded inputs for optional, separate what-if suites.
+            laws[key]["definition"] = rule
         rust.append((f"law_{key}", code))
     return laws, source, rust_source(project.package, rust)

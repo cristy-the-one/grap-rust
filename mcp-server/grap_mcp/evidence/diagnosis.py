@@ -8,6 +8,7 @@ from pathlib import Path
 from .cargo_laws import SOURCE, compile_laws, rust_source, write_suite
 from .cargo_project import digest, source_patch
 from .cargo_runner import pair_state, run_original
+from .distinguish import distinguish, record_questions
 from .impact_campaign import save
 from .law_verdict import outcome
 from .state_machine import rust_body
@@ -102,7 +103,7 @@ class _Suite:
     laws: dict
     source: bytes
 
-    def _run(self, project, names, folder, record, *, observe=False):
+    def run(self, project, names, folder, record, *, observe=False):
         """Keep the original paired runner, build integrity checks and per-test transcripts."""
         tests = {name: dict(project.tests[name], show_output=observe) for name in names}
         folder.mkdir(parents=True)
@@ -128,7 +129,7 @@ class _Suite:
 
     def observe(self, project, layout, histories, folder, record, failure=None):
         observed = instrument(project, layout)
-        pairs = self._run(observed, histories, folder, record, observe=True)
+        pairs = self.run(observed, histories, folder, record, observe=True)
         traces = {}
         for name, case in histories.items():
             pair = pairs[name]
@@ -153,7 +154,7 @@ class _Suite:
         path = layout["path"]
         plan["source_sha256"] = plain.hashes[path]
         runs = plan["suite"] = {}
-        pairs = self._run(plain, [*histories, *self.checks], folder, runs)
+        pairs = self.run(plain, [*histories, *self.checks], folder, runs)
         verdict = _judge(pairs, histories, law["witness"]["failure"], self.laws)
         if verdict["state"] != "passed":
             plan.update(verdict)
@@ -199,9 +200,11 @@ class _Suite:
         incomplete = any(p["state"] == "incomplete" for p in plans)
         state = "incomplete" if incomplete else "unresolved"
         result.update(state="verified" if verified else state, verified=verified)
+        if "comparison" in result:
+            distinguish(self, base, law, layout, histories[_FOCUS]["steps"], result, work)
 
 
-def diagnose(project, links, rules, result, checks, evidence, timeout, lock, limit):
+def diagnose(project, links, rules, result, checks, evidence, timeout, lock, limit, *, probe_limit=None):
     """Additional evidence only. Never change the verdict on the unmodified program."""
     suite = None
     for key, law in result["laws"].items():
@@ -220,6 +223,8 @@ def diagnose(project, links, rules, result, checks, evidence, timeout, lock, lim
             continue
         data.update(state="planned", path=layout["path"], fields=layout["fields"],
                     original_sha256=project.hashes[layout["path"]], limit=limit)
+        if probe_limit:
+            data["comparison"] = dict(state="planned", limit=probe_limit)
         if result["state"] == "preview":
             continue
         try:
@@ -232,6 +237,7 @@ def diagnose(project, links, rules, result, checks, evidence, timeout, lock, lim
             suite.investigate(project, law, layout, key, data)
         except ValueError as exc:
             data.update(state="incomplete", reason=str(exc))
+            data.pop("comparison", None)
 
 
 def record_diagnosis(graph, parent, data):
@@ -251,3 +257,4 @@ def record_diagnosis(graph, parent, data):
             for site in refs or [dict(line=row["line"])]:
                 ref = graph.add_node(f'{data["path"]}:{site["line"]}', "SourceStatement")
                 graph.add_edge(node, ref, 1.0, dict(role=role, event=row["event"], step=row["step"], **site))
+    record_questions(graph, parent, data)
