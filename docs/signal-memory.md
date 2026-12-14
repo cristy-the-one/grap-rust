@@ -154,6 +154,9 @@ or mutually exclusive multiplexed signals may restrict feasible sequences.
 The task schedule, reset behavior and output visibility are assumptions.
 Unknown phase, transport latency or asynchronous updates inside one
 period may invalidate this model. Agreement cannot establish causation.
+If the period and phase are unknown, use
+[clock inference](signal-clock.md) to compare schedules and bound the
+timing variation required by the recordings.
 
 ### Search and reproducibility
 

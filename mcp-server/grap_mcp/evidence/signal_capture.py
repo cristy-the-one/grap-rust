@@ -55,8 +55,9 @@ def _signal(database, rule, name):
 def _profile(raw, database):
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=recordings._unique, parse_float=Decimal)
     required = {"channel", "inputs", "output"}
-    if not isinstance(data, dict) or set(data) - {"reset_id"} not in (required | {"delay_us"}, required | {"memory"}):
-        raise ValueError("expected channel, inputs, output, either delay_us or memory and optional reset_id")
+    modes = ("delay_us", "memory", "clock")
+    if not isinstance(data, dict) or not any(set(data) - {"reset_id"} == required | {mode} for mode in modes):
+        raise ValueError("expected channel, inputs, output, either delay_us or memory or clock and optional reset_id")
     if not isinstance(data["channel"], str) or not recordings._CHANNEL.fullmatch(data["channel"]):
         raise ValueError("invalid CAN channel")
     reset = recordings._identifier(data["reset_id"]) if "reset_id" in data else None
@@ -77,10 +78,11 @@ def _profile(raw, database):
             raise ValueError("select distinct signals and a separate reset frame")
         specs[name] = spec
         messages.setdefault(spec["identifier"], (message, {}))[1][name] = spec
-    if "memory" in data:
+    if "memory" in data or "clock" in data:
         from .signal_ticks import settings
-        memory = settings(data["memory"], sorted(inputs), specs, messages)
-        return dict(channel=data["channel"], memory=memory, reset_id=reset,
+        mode = "clock" if "clock" in data else "memory"
+        policy = settings(data[mode], sorted(inputs), specs, messages, infer=mode == "clock")
+        return dict(channel=data["channel"], **{mode: policy}, reset_id=reset,
                     inputs=sorted(inputs), signals=specs), messages
     return dict(channel=data["channel"], delay_us=window, reset_id=reset,
                 inputs=sorted(inputs), signals=specs), messages

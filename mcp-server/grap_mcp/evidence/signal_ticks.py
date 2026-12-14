@@ -56,20 +56,37 @@ def _examples(spec, messages, releases):
     return values
 
 
-def settings(data, inputs, specs, messages):
-    required = {"period_us", "phase_us", "trigger", "max_qualify_us"}
+def settings(data, inputs, specs, messages, *, infer=False):
+    required = {"period_us", "trigger"} | ({"max_jitter_us", "max_qualify_periods"} if infer
+                                          else {"phase_us", "max_qualify_us"})
     if not isinstance(data, dict) or set(data) - {"release_values"} != required:
+        if infer:
+            raise ValueError("clock needs period_us, max_jitter_us, trigger, max_qualify_periods and optional release_values")
         raise ValueError("memory needs period_us, phase_us, trigger, max_qualify_us and optional release_values")
     trigger = data["trigger"]
     if len(inputs) > 2 or trigger not in inputs:
         raise ValueError("memory needs a trigger alias and at most one other input for cancellation")
     cancel = next((name for name in inputs if name != trigger), None)
-    period = recordings._integer(data["period_us"], 1, MAX_US, "period_us")
-    phase = recordings._integer(data["phase_us"], 0, period - 1, "phase_us")
-    limit = recordings._integer(data["max_qualify_us"], 0, min(MAX_US - phase, period * MAX_PERIODS),
-                                "max_qualify_us")
-    if limit % period:
-        raise ValueError("max_qualify_us must be a whole number of periods")
+    if infer:
+        window = data["period_us"]
+        if not isinstance(window, list) or len(window) != 2:
+            raise ValueError("clock period_us needs [minimum, maximum]")
+        minimum = recordings._integer(window[0], 1, MAX_US, "minimum period_us")
+        maximum = recordings._integer(window[1], minimum, MAX_US, "maximum period_us")
+        # Disjoint windows preserve evaluation order even at the largest permitted deviation.
+        jitter = recordings._integer(data["max_jitter_us"], 0, (minimum - 1) // 2, "max_jitter_us")
+        limit = recordings._integer(data["max_qualify_periods"], 0, min(MAX_PERIODS, MAX_US // maximum),
+                                    "max_qualify_periods")
+        timing = dict(period_us=window, max_jitter_us=jitter, trigger=trigger, cancel=cancel, max_qualify_periods=limit)
+    else:
+        period = recordings._integer(data["period_us"], 1, MAX_US, "period_us")
+        phase = recordings._integer(data["phase_us"], 0, period - 1, "phase_us")
+        limit = recordings._integer(data["max_qualify_us"], 0, min(MAX_US - phase, period * MAX_PERIODS),
+                                    "max_qualify_us")
+        if limit % period:
+            raise ValueError("max_qualify_us must be a whole number of periods")
+        # Fixed-clock v1 reports are checked byte for byte, including the field order.
+        timing = dict(period_us=period, phase_us=phase, trigger=trigger, cancel=cancel, max_qualify_us=limit)
     levels = data.get("release_values", [])
     if (not isinstance(levels, list) or len(levels) > MAX_RELEASES
             or any(type(v) not in (int, Decimal) or not Decimal(v).is_finite() for v in levels)):
@@ -88,8 +105,8 @@ def settings(data, inputs, specs, messages):
             values[cancel] = gate[1 - active]
         name = f"b{band}" + ("_cancel" if active else "")
         events[name] = dict(band=band, cancel=bool(active), values=values)
-    return dict(period_us=period, phase_us=phase, trigger=trigger, cancel=cancel, max_qualify_us=limit,
-                release_values=list(map(str, releases)), events=events)
+    timing.update(release_values=list(map(str, releases)), events=events)
+    return timing
 
 
 def _range(rows, at, spec, releases):
@@ -105,7 +122,7 @@ def _range(rows, at, spec, releases):
 
 
 def _tick(run, config, at, releases):
-    clock = config["memory"]
+    clock = config.get("memory") or config["clock"]
     name, cancel = clock["trigger"], clock["cancel"]
     bands, lines = _range(run["samples"][name], at, config["signals"][name], releases)
     sources = {name: lines}

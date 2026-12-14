@@ -15,6 +15,9 @@ from grap_mcp.evidence import recordings, state_rust, trace_learning, trace_revi
 
 
 def _signal_review(report):
+    if report["format"] == "grap-signal-clock-v1":
+        from grap_mcp.evidence import clock_review
+        return clock_review
     if report["format"] == "grap-signal-delays-v1":
         from grap_mcp.evidence import signal_review
         return signal_review
@@ -51,7 +54,10 @@ def _artifacts(report):
         if report["fit"].get("rust_checks"):
             from grap_mcp.evidence import signal_memory
             yield "controllers.rs", signal_memory.rust(report)
-        if report.get("experiments") or report.get("search", {}).get("steps"):
+        if "probe" in report["fit"]:
+            yield "clock-bands.csv", review.bands_csv(report)
+        if (report.get("experiments") or report.get("search", {}).get("steps")
+                or report["fit"].get("probe", {}).get("steps")):
             yield "experiments.csv", review.experiments_csv(report)
             yield "record.csv", review.experiments_csv(report, blind=True)
         return
@@ -81,7 +87,8 @@ def _write(report, dest, graph):
         for name, value in _artifacts(report):
             (folder / name).write_bytes(value.encode())
         if graph:
-            record = {"grap-signal-memory-v1": trace_graph.record_memory,
+            record = {"grap-signal-clock-v1": trace_graph.record_clock,
+                      "grap-signal-memory-v1": trace_graph.record_memory,
                       "grap-signal-delays-v1": trace_graph.record_signals}.get(report["format"], trace_graph.record)
             index = record(pygrap.IndexedKnowledgeGraph(str(folder / "graph")), report)
             (folder / "graph-index.json").write_bytes(_json(index).encode())
@@ -95,7 +102,7 @@ def _check(report, dest):
         expected.add(name)
         if (dest / name).read_bytes() != value.encode():
             raise ValueError(f"{name} differs from the recomputed result")
-    for optional in {"controllers.rs", "experiments.csv", "record.csv"} - expected:
+    for optional in {"controllers.rs", "experiments.csv", "record.csv", "clock-bands.csv"} - expected:
         if (dest / optional).exists():
             raise ValueError(f"unexpected {optional}")
     print("Reproduced the report and its exports from the supplied recordings.")
@@ -138,7 +145,7 @@ def main(argv=None):
     parser.add_argument("--holdout", action="append", type=Path, default=[], help="test-only file, repeatable")
     parser.add_argument("--can-map", type=Path, help="reset and sample frame definitions for candump")
     parser.add_argument("--dbc", type=Path, help="CAN database for asynchronous signal comparisons")
-    parser.add_argument("--signals", type=Path, help="input predicates, response and delay_us or memory for --dbc")
+    parser.add_argument("--signals", type=Path, help="predicates and delay_us, memory or clock settings for --dbc")
     parser.add_argument("--limit", type=int, help="maximum shortlisted controllers (1-8, default 8)")
     parser.add_argument("--depth", type=int, help="maximum events in a proposed experiment (1-8, default 5)")
     output = parser.add_mutually_exclusive_group(required=True)
@@ -154,9 +161,10 @@ def main(argv=None):
         parser.error("--can-map, --depth and --limit apply only to paired recordings")
     try:
         if args.dbc:
-            from grap_mcp.evidence import signal_capture, signal_delays, signal_memory
+            from grap_mcp.evidence import signal_capture, signal_clock, signal_delays, signal_memory
             data = signal_capture.read(args.training, args.holdout, args.dbc, args.signals)
-            analysis = signal_memory if "memory" in data["config"] else signal_delays
+            analysis = next(module for mode, module in (("clock", signal_clock), ("memory", signal_memory),
+                                                        ("delay_us", signal_delays)) if mode in data["config"])
             report = analysis.analyze(data)
         else:
             data = recordings.read(args.training, args.holdout, args.can_map)

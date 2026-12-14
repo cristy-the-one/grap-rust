@@ -11,14 +11,19 @@ MAX_CHECKS = 5_000_000
 def _rules(clock):
     releases = [1, *range(2, 2 + len(clock["release_values"])), None]
     gates = [False, True] if clock["cancel"] else [False]
-    for periods in range(1 + clock["max_qualify_us"] // clock["period_us"]):
+    fixed = "max_qualify_us" in clock
+    limit = clock["max_qualify_us"] // clock["period_us"] if fixed else clock["max_qualify_periods"]
+    for periods in range(1 + limit):
         for resume, release, cancel in product([False, True] if periods else [False], releases, gates):
-            yield dict(periods=periods, qualify_us=periods * clock["period_us"],
+            yield dict(periods=periods, qualify_us=periods * clock["period_us"] if fixed else None,
                        resume=resume, release_band=release, cancel=cancel)
 
 
 def _describe(rule, clock, spec):
-    text = [f'{rule["qualify_us"]:,} us']
+    if rule["qualify_us"] is None:
+        text = [f'{rule["periods"] + 1} qualifying ' + ("ticks" if rule["periods"] else "tick")]
+    else:
+        text = [f'{rule["qualify_us"]:,} us']
     if rule["periods"]:
         text.append("retain count" if rule["resume"] else "restart count")
     band = rule["release_band"]
@@ -152,15 +157,19 @@ def rust(report):
     return intro + state_rust.standalone(plans, _training(train), sparse=True)
 
 
+def hypotheses(clock, config):
+    spec = config["signals"][clock["trigger"]]
+    return [dict(r, rank=i, id=f"M{i}", expression=_describe(r, clock, spec))
+            for i, r in enumerate(_rules(clock), 1)]
+
+
 def analyze(recordings):
     """Choose controllers and a single experiment from training before testing the held-out runs."""
     config = recordings["config"]
     clock = config["memory"]
-    spec = config["signals"][clock["trigger"]]
     schedules = list(signal_ticks.project(recordings))
     training = [r for r in schedules if r["split"] == "train"]
-    rules = [dict(r, rank=i, id=f"M{i}", expression=_describe(r, clock, spec))
-             for i, r in enumerate(_rules(clock), 1)]
+    rules = hypotheses(clock, config)
     fit = _evaluate(rules, clock, training)
     remaining = [r for r in rules if r["id"] in fit["possible"]]
     fit["release_bounds"] = list(signal_ticks.release_bounds(recordings, training, remaining))

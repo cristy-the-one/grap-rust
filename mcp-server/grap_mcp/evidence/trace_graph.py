@@ -124,6 +124,79 @@ def record_signals(graph, report):
     return index
 
 
+def record_clock(graph, report):
+    """Keep schedule hypotheses, observed transition brackets and illustrative ticks distinct."""
+    data = report["recordings"]
+    index, samples = _signal_nodes(graph, report)
+    profile = graph.add_node(data["profile"]["sha256"], "SignalProfile")
+    index["searches"] = {}
+    for rule in report["rules"]:
+        key = rule["id"]
+        node = index["rules"][key] = graph.add_node(f'{key} / {rule["expression"]}', "ControllerHypothesis")
+        graph.add_edge(node, profile, 1.0, dict(role="assumes"))
+        graph.add_edge(node, index["signals"]["response"], 1.0, dict(role="models_output"))
+    for stage in ("fit", "holdout"):
+        if stage not in report:
+            continue
+        result = report[stage]
+        root = index["searches"][stage] = graph.add_node(stage, "ClockSearch")
+        graph.add_edge(root, profile, 1.0, dict(role="assumes", state=result["state"]))
+        if bound := result["bound"]:
+            proof = graph.add_node(f"{stage} / minimum deviation", "JitterBound")
+            graph.add_edge(root, proof, 1.0, dict(role="bounded_by", minimum_us=str(bound["minimum_us"])))
+        for i, edge in enumerate(result["edges"]):
+            change = graph.add_node(f"{stage} / change {i + 1}", "ResponseChange")
+            if bound and edge in (bound["early"], bound["late"]):
+                graph.add_edge(proof, change, 1.0, dict(role="requires_update"))
+            graph.add_edge(root, change, 1.0, dict(role="constrained_by", low_us=str(edge["low_us"]),
+                                                   high_us=str(edge["high_us"])))
+            for side in ("before", "after"):
+                if edge[side] is not None:
+                    row = samples[edge["run"], edge[side], "response"]
+                    graph.add_edge(change, row, 1.0, dict(role="observed_at", side=side))
+        for kind in ("envelope", "tight"):
+            if kind not in result:
+                continue
+            for i, band in enumerate(result[kind]["bands"]):
+                node = graph.add_node(f"{stage} / {kind} / band {i + 1}", "ClockBand")
+                lo, hi = band["phase_us"]
+                graph.add_edge(root, node, 1.0, dict(role="admits", scope=kind, period_us=str(band["period_us"]),
+                                                     phase_low=str(lo), phase_high=str(hi), supported=band["supported"],
+                                                     jitter_us=str(result[kind]["jitter_us"])))
+                graph.add_edge(node, index["rules"][band["rule"]], 1.0, dict(role="uses_controller"))
+        if example := result.get("example"):
+            replay = graph.add_node(f"{stage} / example", "ClockReplay")
+            graph.add_edge(root, replay, 1.0, dict(role="illustrated_by", period_us=str(example["period_us"]),
+                                                   phase_us=str(example["phase_us"]), jitter_us=str(result["minimum_us"])))
+            graph.add_edge(replay, index["rules"][example["rule"]], 1.0, dict(role="uses_controller"))
+            for run in example["runs"]:
+                key = run["run"]
+                for line in run["initial_lines"]:
+                    graph.add_edge(replay, samples[key, line, "response"], 1.0, dict(role="before_first_tick"))
+                for i, tick in enumerate(run["ticks"]):
+                    node = graph.add_node(f"{stage} / {key} / tick {i + 1}", "PossibleTick")
+                    graph.add_edge(replay, node, 1.0, dict(role="illustrates", nominal_us=str(tick["nominal_us"]),
+                                                           us=str(tick["us"]), event=tick["event"], output=tick["output"]))
+                    for alias, lines in tick["inputs"].items():
+                        for line in lines:
+                            graph.add_edge(node, samples[key, line, alias], 1.0, dict(role="uses_sample"))
+                    for line in tick["lines"]:
+                        graph.add_edge(node, samples[key, line, "response"], 1.0, dict(role="checked_against"))
+    probe = report["fit"]["probe"]
+    if probe["state"] == "predicted":
+        node = index["experiments"]["clock"] = graph.add_node("Period probe", "SignalExperiment")
+        graph.add_edge(index["searches"]["fit"], node, 1.0, dict(role="proposes"))
+        for i, pred in enumerate(probe["predictions"]):
+            target = graph.add_node(f"Period range {i + 1}", "ClockPrediction")
+            a, b = pred["period_us"]
+            graph.add_edge(node, target, 1.0, dict(role="predicts", low_us=str(a), high_us=str(b), output=pred["output"]))
+        for row in report.get("holdout", {}).get("observations", []):
+            graph.add_edge(node, samples[row["run"], row["line"], "response"], 1.0,
+                           dict(role="observed_at", value=row["observed"]))
+    graph.save()
+    return index
+
+
 def record_memory(graph, report):
     """Keep predictions, sampled evidence and the full history leading to each decision separate."""
     from .signal_memory import controller

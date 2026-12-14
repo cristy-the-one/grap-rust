@@ -155,6 +155,12 @@ observe whether the count restarts. Grap searches for a shortest input
 sequence, highlights which readings matter and traces the remaining
 release thresholds back to measured brightness values.
 
+**Infer the task clock** when the period and phase are unknown. A
+[CAN timing example](docs/signal-clock.md) shows why a 50 ms task and a
+100 ms task can look identical. Grap proposes a pulse that separates
+them, checks it against independent captures and shows the remaining
+period and phase combinations at different jitter limits.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.
