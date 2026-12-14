@@ -1,6 +1,15 @@
 """Publish a complete report and its optional native graph together."""
 
+import sys
 import time
+
+
+def print_review(summary, folder):
+    """Keep redirected legacy consoles from turning a completed export into an error."""
+    message = f"{summary}\nReview  {folder / 'review.html'}"
+    if encoding := getattr(sys.stdout, "encoding", None):
+        message = message.encode(encoding, errors="backslashreplace").decode(encoding)
+    print(message)
 
 
 def publish(folder, dest):

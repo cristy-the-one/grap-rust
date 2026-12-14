@@ -16,7 +16,7 @@ from types import ModuleType
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-server"))
 
 from grap_mcp.evidence import recordings, state_rust, trace_learning, trace_review  # noqa: E402
-from grap_mcp.evidence.report_files import publish as _publish  # noqa: E402
+from grap_mcp.evidence.report_files import print_review, publish as _publish  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -140,8 +140,7 @@ def _check(report, dest, mode):
 
 def _summary(report, dest, mode):
     if mode:
-        print(mode.review.summary(report))
-        print(f'Review  {dest / "review.html"}')
+        print_review(mode.review.summary(report), dest)
         return
     print(trace_review.title(report))
     fit, stats = report["fit"], report["training"]

@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-server"))
 
 from grap_mcp.evidence import decision_files, decision_review  # noqa: E402
-from grap_mcp.evidence.report_files import publish as _publish  # noqa: E402
+from grap_mcp.evidence.report_files import print_review, publish as _publish  # noqa: E402
 
 
 def _artifacts(report):
@@ -81,8 +81,7 @@ def main(argv=None):
                 if (args.check / name).exists():
                     raise ValueError(f"unexpected {name}")
             print("Reproduced the decision report and worksheet.")
-        print(decision_review.summary(report))
-        print("Review ", (args.out or args.check) / "review.html")
+        print_review(decision_review.summary(report), args.out or args.check)
     except (OSError, ValueError, RecursionError, csv.Error) as exc:
         parser.error(str(exc))
     return 0 if report["state"] == "resolved" else 1

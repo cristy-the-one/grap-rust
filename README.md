@@ -248,6 +248,12 @@ edit fixes and how much CPU time a faster response would cost.
 
 ## Plan experiments
 
+**Run an [autonomous investigation](docs/autonomous-investigation.md).**
+Give Grap a question, a budget and access to measurements. It chooses
+one test at a time, saves each forecast and revises the explanation
+when an observation rules out every candidate. Pause for a reading
+or replay the whole investigation from its journal.
+
 **Check whether an answer changes for the right reason** with the
 [decision review](docs/decision-checks.md). Compare one input at a time,
 find the conditions that reverse a result and choose the least costly

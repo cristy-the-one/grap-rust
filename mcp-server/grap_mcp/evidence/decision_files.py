@@ -22,26 +22,33 @@ def _digest(spec, key, scope=None):
     return sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
-def worksheet(report):
+def worksheet(report, *, request=None):
     spec = report["spec"]
     stream = StringIO()
     writer = csv.writer(stream, lineterminator="\n")
     uncertain = "uncertainty" in spec
-    writer.writerow((*_FIELDS, "possible") if uncertain else _FIELDS)
-    for name in spec["cases"]:
+    prefix = ("request_id",) if request else ()
+    writer.writerow((*prefix, *_FIELDS, "possible") if uncertain else (*prefix, *_FIELDS))
+    for name in [request["case"]] if request else spec["cases"]:
         row = name, _digest(spec, name, report.get("scope")), "", ""
+        if request:
+            row = (request["id"], *row)
         writer.writerow((*row, "") if uncertain else row)
     return stream.getvalue()
 
 
-def _observations(raw, spec, scope):
+def observations(raw, spec, scope=None, *, request=None):
     reader = csv.reader(StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
     fields = (*_FIELDS, "possible") if "uncertainty" in spec else _FIELDS
+    if request:
+        fields = ("request_id", *fields)
     if next(reader, None) != list(fields):
         raise ValueError(f'expected CSV header {",".join(fields)}')
     for row in reader:
         if len(row) != len(fields):
             raise ValueError(f"line {reader.line_num} needs {len(fields)} fields")
+        if request and row.pop(0) != request["id"]:
+            raise ValueError(f"line {reader.line_num} does not match the outstanding request")
         key, digest, answer, source = row[:4]
         if key not in spec["cases"] or digest != _digest(spec, key, scope):
             raise ValueError(f"line {reader.line_num} does not match the question and inputs for {key}")
@@ -89,7 +96,7 @@ def read(path, files=(), *, designs=False, scenarios=(), explain=False, holdout=
         for i, file in enumerate(paths, 1):
             raw, meta = reader.load(file, f"{prefix}{i}")
             sources.append(meta)
-            for observation, line in _observations(raw, spec, scope):
+            for observation, line in observations(raw, spec, scope):
                 if len(locations) >= decision_cases.MAX_SAMPLES:
                     raise ValueError("too many observations")
                 rows.append(observation)

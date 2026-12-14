@@ -10,6 +10,10 @@ experiment and test its predictions on fresh readings. A proposal
 remains a hypothesis. The original conflict stays visible. All readings
 in this guide are synthetic.
 
+To let Grap choose and score one measurement at a time, run the
+[autonomous investigation](autonomous-investigation.md) on the same
+parcels. The walkthrough below shows how to inspect each step manually.
+
 When the inputs are timestamped recordings, try
 [discovering hidden variables](hidden-variables.md). Grap can reconstruct
 timing, event history and the latest sensor readings at each decision.

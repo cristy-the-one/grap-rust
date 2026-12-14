@@ -138,7 +138,7 @@ def _score(answers, holdout, settings):
     return score
 
 
-def _discover(spec, rows, holdout, work):
+def _discover(spec, rows, holdout, work, plan):
     if not spec.get("models"):
         return dict(state="no_models")
     if "uncertainty" not in spec:
@@ -158,7 +158,7 @@ def _discover(spec, rows, holdout, work):
         return dict(state="no_match")
 
     # Only after freezing every forecast do we let the challenge readings enter.
-    data = Evidence(spec, rows + holdout)
+    data = Evidence(spec, rows + holdout) if holdout else fit
     live = []
     for candidate in candidates:
         answers = candidate["answers"]
@@ -169,16 +169,17 @@ def _discover(spec, rows, holdout, work):
             live.append(World(candidate["id"], answers, faults))
     result = dict(state="refuted" if not live else "proposed" if len(live) == 1 else "ambiguous",
                   candidates=candidates, survivors=[w.model for w in live])
-    result.update(discovery_probes.propose(spec["cases"], candidates, live, data, work.budget))
+    if plan:
+        result.update(discovery_probes.propose(spec["cases"], candidates, live, data, work.budget))
     return result
 
 
-def search(spec, rows, holdout, budget):
+def search(spec, rows, holdout, budget, *, plan=True):
     if {r["source"] for r in rows}.intersection(r["source"] for r in holdout):
         raise ValueError("use fresh sources for holdout readings")
     work = _Work(budget)
     try:
-        result = _discover(spec, rows, holdout, work)
+        result = _discover(spec, rows, holdout, work, plan)
     except _Limit as exc:
         result = dict(state="limited", reason=str(exc))
     return dict(result, fit_count=len(rows), holdout_count=len(holdout), work=work.used)
