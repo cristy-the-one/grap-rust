@@ -61,6 +61,11 @@ In D166, rendering finishes at 75.600 ms before graphics starts at
 explains D165. A restoration is shown only when the original setting
 is unambiguous and the corresponding combination was tested.
 
+To see when another setting changes the effect of an edit, run the
+[decision review](decision-checks.md#find-interactions-in-an-existing-schedule)
+on the generated report. Four designs show why the graphics phase matters
+at render priority 2 and leaves feasibility unchanged at priority 0.
+
 D166 uses 16.5% of the gateway CPU, 4.2% of the panel CPU and 1.82% of
 the bus. Across input onsets it saves between 0 and 150 ms. Checking
 only the longest response would miss **23 designs** that delay at least

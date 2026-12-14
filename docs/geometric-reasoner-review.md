@@ -112,6 +112,10 @@ and fixtures throughout.
 
 ## How to generalize the check
 
+The [decision review](decision-checks.md) applies this method to new
+questions, with or without a predictor. It also finds four-case examples
+where changing one other field reverses the effect of an edit.
+
 Build on [Grap’s executable laws](executable-laws.md) and the [paired
 scoring idea](https://github.com/SophonticAI/Geometric-Reasoner-124M/blob/df9caf53b5a0f43f6fa61e9fd96b1a74fd497b60/perturbation_paradigm/scoring.py#L87-L118). Share a small
 record containing the original case, one edit, both expected outcomes,

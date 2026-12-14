@@ -10,58 +10,13 @@ from functools import partial
 from itertools import permutations, product
 import json
 from pathlib import Path
-from random import Random
 import sys
 from tempfile import TemporaryDirectory
-from typing import Callable, Generic, Hashable, TypeVar
 
-T = TypeVar("T", bound=Hashable)
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcp-server"))
 
-
-@dataclass(frozen=True)
-class Trial(Generic[T]):
-    base: T
-    change: T
-    control: T
-    expected: str
-    replacement: str
-
-
-def score(trials: list[Trial[T]], predict: Callable[[T], str | None]):
-    """Give the predictor one unlabeled input at a time. Both sides must be right."""
-    if not trials:
-        raise ValueError("supply at least one trial")
-    pairs, gold = set(), {}
-    for trial in trials:
-        if not isinstance(trial.expected, str) or not isinstance(trial.replacement, str):
-            raise ValueError("use explicit answer strings, reserving None for unresolved predictions")
-        if trial.expected == trial.replacement:
-            raise ValueError("the decision-changing edit needs a different answer")
-        for other in (trial.change, trial.control):
-            pair = frozenset((trial.base, other))
-            if len(pair) != 2 or pair in pairs:
-                raise ValueError("repeated, reversed or unchanged input pair")
-            pairs.add(pair)
-        for case, label in ((trial.base, trial.expected), (trial.change, trial.replacement),
-                            (trial.control, trial.expected)):
-            if gold.setdefault(case, label) != label:
-                raise ValueError("conflicting expected answers")
-    order = list(gold)
-    Random(124).shuffle(order)
-    observed = {case: predict(case) for case in order}
-    result = dict(trials=len(trials), inputs=len(order), unresolved=sum(a is None for a in observed.values()),
-                  base=0, change=0, control=0, both=0)
-    for i, t in enumerate(trials, 1):
-        inputs = (t.base, t.change, t.control)
-        base, change, hold = [observed[k] == gold[k] for k in inputs]
-        result["base"] += base
-        result["change"] += base and change
-        result["control"] += base and hold
-        result["both"] += base and change and hold
-        if not (base and change and hold) and "first_failure" not in result:
-            result["first_failure"] = dict(trial=i, expected=[gold[k] for k in inputs],
-                                           actual=[observed[k] for k in inputs])
-    return result
+from grap_mcp.evidence.paired import Trial, score
 
 
 @dataclass(frozen=True)
@@ -155,5 +110,4 @@ def run():
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcp-server"))
     print(json.dumps(run(), indent=2))

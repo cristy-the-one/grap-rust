@@ -195,10 +195,12 @@ return a hit for `alpha` instead.
 The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
 including ranking changes and the limits of sharded text scoring.
 
-**Check whether an answer changes for the right reason.** A
-[paired experiment](docs/geometric-reasoner-review.md#what-the-method-caught-in-grap)
-detects a missing retrieval filter even when all original queries pass.
-The same test method detects a scheduling rule that ignores preemption.
+**Check whether an answer changes for the right reason** with the
+[decision review](docs/decision-checks.md). Compare one input at a time,
+find the conditions that reverse a result and choose the least costly
+measurements that settle a disagreement. Try a release policy, a parcel
+sorter or an existing schedule. The [paired experiment](docs/geometric-reasoner-review.md#what-the-method-caught-in-grap)
+also exposes a missing retrieval filter even when all original queries pass.
 
 **Check execution evidence** with the [evidence guide](docs/evidence.md).
 Trace one requirement through test definitions to CI results, compare cached

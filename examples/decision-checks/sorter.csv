@@ -1,0 +1,4 @@
+case,input_sha256,answer,source
+standard,8a1d68026d8bac2b82dee784eedc26506b4c8918c5d03909a94cb1c5bc9faa8f,lane A,Synthetic scan 17
+wide,30293246bedda177e44fca79ed1cfd039309428f6e0114f4ee7f99b14f6c94ed,lane C,Synthetic scan 18
+blue,0854a436469f7fcc06db5369dfa77190a75c24cf384dd4e0631dfe456e4040d2,lane A,Synthetic scan 19
