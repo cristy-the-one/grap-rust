@@ -75,6 +75,9 @@ The result depends on the selected controller family and timing assumptions.
 The fitted deviation can include publication latency, timestamp uncertainty
 and scheduling jitter. It gives a lower bound on the variation needed to
 explain the observations. It does not measure a worst-case scheduling guarantee.
+When the signal passes through several tasks, use
+[distributed execution analysis](signal-chain.md) to compare their schedules
+and bound the delay between them.
 
 ## Supply your own captures
 

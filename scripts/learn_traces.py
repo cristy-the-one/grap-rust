@@ -1,29 +1,49 @@
 #!/usr/bin/env python3
-"""Learn controllers or compare delayed and stateful DBC signal rules on separate recordings."""
+"""Learn controllers and compare DBC signal timing, clock and task chain hypotheses."""
 
 import argparse
+from collections.abc import Callable
 import csv
+from dataclasses import dataclass
+from functools import cache
 from io import StringIO
 import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from types import ModuleType
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-server"))
 
 from grap_mcp.evidence import recordings, state_rust, trace_learning, trace_review  # noqa: E402
 
 
-def _signal_review(report):
-    if report["format"] == "grap-signal-clock-v1":
-        from grap_mcp.evidence import clock_review
-        return clock_review
-    if report["format"] == "grap-signal-delays-v1":
-        from grap_mcp.evidence import signal_review
-        return signal_review
-    if report["format"] == "grap-signal-memory-v1":
-        from grap_mcp.evidence import memory_review
-        return memory_review
+@dataclass(frozen=True)
+class SignalMode:
+    analyze: Callable
+    review: ModuleType
+    record: Callable
+    trials: Callable
+    extra: tuple[str, Callable] | None = None
+
+
+@cache
+def _signal_modes():
+    """Keep each analysis, its review, exports and graph together."""
+    from grap_mcp.evidence import chain_review, clock_review, memory_review, signal_review, trace_graph
+    from grap_mcp.evidence import signal_chain, signal_clock, signal_delays, signal_memory
+
+    return {
+        "delay_us": SignalMode(signal_delays.analyze, signal_review, trace_graph.record_signals,
+                               lambda r: r["experiments"]),
+        "memory": SignalMode(signal_memory.analyze, memory_review, trace_graph.record_memory,
+                             lambda r: r["search"]["steps"],
+                             ("controllers.rs", lambda r: signal_memory.rust(r) if r["fit"].get("rust_checks") else None)),
+        "clock": SignalMode(signal_clock.analyze, clock_review, trace_graph.record_clock,
+                            lambda r: r["fit"]["probe"].get("steps"), ("clock-bands.csv", clock_review.bands_csv)),
+        "chain": SignalMode(signal_chain.analyze, chain_review, trace_graph.record_chain,
+                            lambda r: r["plan"]["experiments"], ("task-chains.csv", chain_review.chains_csv)),
+    }
 
 
 def _experiments(data, *, blind=False):
@@ -47,19 +67,17 @@ def _json(data):
     return json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
 
-def _artifacts(report):
+def _artifacts(report, mode):
     yield "report.json", _json(report)
-    if review := _signal_review(report):
-        yield "review.html", review.render(report)
-        if report["fit"].get("rust_checks"):
-            from grap_mcp.evidence import signal_memory
-            yield "controllers.rs", signal_memory.rust(report)
-        if "probe" in report["fit"]:
-            yield "clock-bands.csv", review.bands_csv(report)
-        if (report.get("experiments") or report.get("search", {}).get("steps")
-                or report["fit"].get("probe", {}).get("steps")):
-            yield "experiments.csv", review.experiments_csv(report)
-            yield "record.csv", review.experiments_csv(report, blind=True)
+    if mode:
+        yield "review.html", mode.review.render(report)
+        if mode.extra:
+            name, export = mode.extra
+            if (value := export(report)) is not None:
+                yield name, value
+        if mode.trials(report):
+            yield "experiments.csv", mode.review.experiments_csv(report)
+            yield "record.csv", mode.review.experiments_csv(report, blind=True)
         return
     yield "review.html", trace_review.render(report)
     fit = report["fit"]
@@ -71,7 +89,7 @@ def _artifacts(report):
             yield "record.csv", _experiments(fit["experiments"], blind=True)
 
 
-def _write(report, dest, graph):
+def _write(report, dest, graph, mode):
     if dest.exists():
         raise ValueError(f"use a new output directory or --check {dest}")
     if graph:
@@ -84,33 +102,33 @@ def _write(report, dest, graph):
     with TemporaryDirectory(dir=dest.parent) as temp:
         folder = Path(temp) / "result"
         folder.mkdir()
-        for name, value in _artifacts(report):
+        for name, value in _artifacts(report, mode):
             (folder / name).write_bytes(value.encode())
         if graph:
-            record = {"grap-signal-clock-v1": trace_graph.record_clock,
-                      "grap-signal-memory-v1": trace_graph.record_memory,
-                      "grap-signal-delays-v1": trace_graph.record_signals}.get(report["format"], trace_graph.record)
+            record = mode.record if mode else trace_graph.record
             index = record(pygrap.IndexedKnowledgeGraph(str(folder / "graph")), report)
             (folder / "graph-index.json").write_bytes(_json(index).encode())
         folder.rename(dest)
 
 
-def _check(report, dest):
+def _check(report, dest, mode):
     """Regenerate from explicit inputs. Never open a path taken from a saved report."""
     expected = set()
-    for name, value in _artifacts(report):
+    for name, value in _artifacts(report, mode):
         expected.add(name)
         if (dest / name).read_bytes() != value.encode():
             raise ValueError(f"{name} differs from the recomputed result")
-    for optional in {"controllers.rs", "experiments.csv", "record.csv", "clock-bands.csv"} - expected:
+    optional_files = {"experiments.csv", "record.csv"}
+    optional_files.update(spec.extra[0] for spec in _signal_modes().values() if spec.extra)
+    for optional in sorted(optional_files - expected):
         if (dest / optional).exists():
             raise ValueError(f"unexpected {optional}")
     print("Reproduced the report and its exports from the supplied recordings.")
 
 
-def _summary(report, dest):
-    if review := _signal_review(report):
-        print(review.summary(report))
+def _summary(report, dest, mode):
+    if mode:
+        print(mode.review.summary(report))
         print(f'Review  {dest / "review.html"}')
         return
     print(trace_review.title(report))
@@ -145,7 +163,7 @@ def main(argv=None):
     parser.add_argument("--holdout", action="append", type=Path, default=[], help="test-only file, repeatable")
     parser.add_argument("--can-map", type=Path, help="reset and sample frame definitions for candump")
     parser.add_argument("--dbc", type=Path, help="CAN database for asynchronous signal comparisons")
-    parser.add_argument("--signals", type=Path, help="predicates and delay_us, memory or clock settings for --dbc")
+    parser.add_argument("--signals", type=Path, help="predicates and delay_us, memory, clock or chain settings for --dbc")
     parser.add_argument("--limit", type=int, help="maximum shortlisted controllers (1-8, default 8)")
     parser.add_argument("--depth", type=int, help="maximum events in a proposed experiment (1-8, default 5)")
     output = parser.add_mutually_exclusive_group(required=True)
@@ -160,21 +178,21 @@ def main(argv=None):
     if args.dbc and (args.can_map or args.limit is not None or args.depth is not None):
         parser.error("--can-map, --depth and --limit apply only to paired recordings")
     try:
+        mode = None
         if args.dbc:
-            from grap_mcp.evidence import signal_capture, signal_clock, signal_delays, signal_memory
+            from grap_mcp.evidence import signal_capture
             data = signal_capture.read(args.training, args.holdout, args.dbc, args.signals)
-            analysis = next(module for mode, module in (("clock", signal_clock), ("memory", signal_memory),
-                                                        ("delay_us", signal_delays)) if mode in data["config"])
-            report = analysis.analyze(data)
+            mode = next(spec for key, spec in _signal_modes().items() if key in data["config"])
+            report = mode.analyze(data)
         else:
             data = recordings.read(args.training, args.holdout, args.can_map)
             report = trace_learning.learn(data, limit=8 if args.limit is None else args.limit,
                                           depth=5 if args.depth is None else args.depth)
         if args.check:
-            _check(report, args.check)
+            _check(report, args.check, mode)
         else:
-            _write(report, args.out, args.graph)
-        _summary(report, args.out or args.check)
+            _write(report, args.out, args.graph, mode)
+        _summary(report, args.out or args.check, mode)
     except ImportError as exc:
         parser.error(f"{exc}. DBC decoding needs the project's cantools dependency.")
     except (OSError, ValueError, RecursionError, RuntimeError, ArithmeticError) as exc:

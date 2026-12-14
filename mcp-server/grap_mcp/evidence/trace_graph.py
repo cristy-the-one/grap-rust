@@ -124,6 +124,83 @@ def record_signals(graph, report):
     return index
 
 
+def record_chain(graph, report):
+    """Keep actual signal samples separate from the inferred task and timing paths."""
+    data = report["recordings"]
+    config = data["config"]["chain"]
+    index, samples = _signal_nodes(graph, report)
+    profile = graph.add_node(data["profile"]["sha256"], "SignalProfile")
+    for rule in report["rules"]:
+        key = rule["id"]
+        node = index["rules"][key] = graph.add_node(key, "TaskChain")
+        graph.add_edge(node, profile, 1.0, dict(role="assumes"))
+        graph.add_edge(node, index["signals"][config["input"]], 1.0, dict(role="samples_input"))
+        stages = {}
+        previous = None
+        for stage in rule["stages"]:
+            name = stage["name"]
+            task = stages[name] = graph.add_node(f"{key} / {name}", "PeriodicTask")
+            graph.add_edge(node, task, 1.0, dict(role="includes", period_us=str(stage["period_us"]),
+                                                phase_us=str(stage["phase_us"])))
+            if previous:
+                a, b = previous["transfer_us"]
+                graph.add_edge(stages[previous["name"]], task, 1.0,
+                               dict(role="delivers_to", low_us=str(a), high_us=str(b)))
+            if stage["observe"]:
+                graph.add_edge(task, index["signals"][stage["observe"]], 1.0, dict(role="visible_as"))
+            previous = stage
+
+        for split in ("fit", "holdout"):
+            score = report.get(split, {}).get("scores", {}).get(key)
+            if not score:
+                continue
+            for kind, refs in (("supported_by", score["examples"]), ("contradicted_by", [score.get("failure")]),
+                               ("conflicts_with", [score.get("conflict")])):
+                for ref in filter(None, refs):
+                    run, line = ref["run"], ref["line"]
+                    label = f"{key} / {run} / {line} / {ref['channel']}"
+                    case = graph.add_node(label, "ChainComparison")
+                    graph.add_edge(node, case, 1.0, dict(role=kind, split=split, source_us=str(ref["source_us"])))
+                    graph.add_edge(case, samples[run, line, ref["channel"]], 1.0, dict(role="observed_at"))
+                    for n in ref["input_lines"]:
+                        graph.add_edge(case, samples[run, n, config["input"]], 1.0, dict(role="uses_sample"))
+                    for role, path in (("sample_path", ref), ("step_response", ref.get("reaction"))):
+                        if not path or not path["path"]:
+                            continue
+                        route = graph.add_node(f"{label} / {role}", "TaskTiming")
+                        graph.add_edge(case, route, 1.0, dict(role=role, readout_us=str(path["readout_us"])))
+                        for n in path.get("lines", []):
+                            graph.add_edge(route, samples[run, n, config["input"]], 1.0, dict(role="step_evidence"))
+                        for bound in path.get("constraints", []):
+                            reading = samples[run, bound["line"], bound["channel"]]
+                            graph.add_edge(route, reading, 1.0,
+                                           dict(role="constrained_by", source_us=str(bound["source_us"])))
+                        for hop in path["path"]:
+                            attrs = dict(role="executes", us=str(hop["us"]))
+                            if "wait_us" in hop:
+                                attrs.update(wait_low=str(hop["wait_us"][0]), wait_high=str(hop["wait_us"][1]))
+                            graph.add_edge(route, stages[hop["stage"]], 1.0, attrs)
+
+    for i, group in enumerate(report["plan"].get("endpoint", []), 1):
+        if len(group) < 2:
+            continue
+        node = graph.add_node(f"Endpoint class {i}", "EndpointEquivalence")
+        for key in group:
+            graph.add_edge(index["rules"][key], node, 1.0, dict(role="same_endpoint"))
+    for experiment in report["plan"]["experiments"]:
+        for test in experiment["readings"]:
+            test_id = test["id"]
+            trial = index["experiments"][test_id] = graph.add_node(test_id, "SignalExperiment")
+            for key, value in test["predicted"].items():
+                graph.add_edge(index["rules"][key], trial, 1.0, dict(role="predicts", value=value,
+                                                                     source_us=str(test["sources"][key])))
+            for row in report.get("holdout", {}).get("observations", {}).get(test_id, []):
+                sample = samples[row["run"], row["line"], test["channel"]]
+                graph.add_edge(trial, sample, 1.0, dict(role="observed_at", value=row["observed"]))
+    graph.save()
+    return index
+
+
 def record_clock(graph, report):
     """Keep schedule hypotheses, observed transition brackets and illustrative ticks distinct."""
     data = report["recordings"]

@@ -26,7 +26,7 @@ def _examples(spec, messages, releases):
     signal = message.get_signal_by_name(spec["field"])
     scale, offset = Decimal(spec["scale"]), Decimal(spec["offset"])
     if not scale or not 1 <= signal.length <= 64:
-        raise ValueError("memory inputs need a nonzero scale and 1 to 64 bits")
+        raise ValueError("experiment inputs need a nonzero scale and 1 to 64 bits")
     first = -(1 << (signal.length - 1)) if signal.is_signed else 0
     last = first + (1 << signal.length) - 1
     minimum = Decimal(str(signal.minimum)) if signal.minimum is not None else None
@@ -54,6 +54,12 @@ def _examples(spec, messages, releases):
     if len(values) != len(releases) + 2:
         raise ValueError(f'{spec["signal"]} has a band with no representable DBC value')
     return values
+
+
+def predicate_levels(spec, messages):
+    """Physical examples indexed by predicate level. Band zero is the active band."""
+    bands = _examples(spec, messages, [])
+    return [bands[1], bands[0]]
 
 
 def settings(data, inputs, specs, messages, *, infer=False):
@@ -97,12 +103,12 @@ def settings(data, inputs, specs, messages, *, infer=False):
             releases and (spec["op"] == "eq" or _band(spec, releases[0], []) == 0)):
         raise ValueError("distinct release thresholds must lie strictly outside a le or ge trigger")
     bands = _examples(spec, messages, releases)
-    gate = _examples(specs[cancel], messages, []) if cancel else None
+    gate = predicate_levels(specs[cancel], messages) if cancel else None
     events = {}
     for band, active in product(range(len(bands)), range(2 if cancel else 1)):
         values = {trigger: bands[band]}
         if gate:
-            values[cancel] = gate[1 - active]
+            values[cancel] = gate[active]
         name = f"b{band}" + ("_cancel" if active else "")
         events[name] = dict(band=band, cancel=bool(active), values=values)
     timing.update(release_values=list(map(str, releases)), events=events)

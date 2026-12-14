@@ -6,7 +6,7 @@ from functools import lru_cache
 from itertools import combinations, product
 
 from . import adequacy_search
-from .signal_capture import RESPONSE, bracket
+from .signal_capture import RESPONSE, source_at
 
 
 # Bound comparisons independently of the size of the microsecond window.
@@ -100,20 +100,9 @@ def _prepare(runs, config):
         yield run, inputs, outputs
 
 
-def _sources(run, names, when, config):
-    """Cite the exact sample or both endpoints bracketing the selected time."""
-    refs = []
-    for name in names:
-        pair = bracket(run["samples"][name], when)
-        known = (pair and pair[0]["level"] == pair[-1]["level"]
-                 and pair[-1]["us"] - pair[0]["us"] <= config["signals"][name]["max_gap_us"])
-        refs.append(dict(signal=name, level=pair[0]["level"] if known else None, lines=[r["line"] for r in pair]))
-    return refs
-
-
 def _witness(rule, run, sample, delay, predicted, config):
     when = sample["us"] - delay
-    refs = _sources(run, rule["inputs"], when, config)
+    refs = [source_at(run, name, when, config) for name in rule["inputs"]]
     if _evaluate(rule["table"], tuple(ref["level"] for ref in refs)) != predicted:
         raise ValueError("the cited samples do not reproduce the prediction")
     return dict(run=run["id"], line=sample["line"], us=sample["us"], delay_us=delay,
@@ -210,7 +199,7 @@ def _score(rule, prepared, config, budget, training=None):
         for run, _, outputs in prepared:
             for sample in outputs:
                 at = sample["us"] - delay
-                refs = _sources(run, rule["inputs"], at, config)
+                refs = [source_at(run, name, at, config) for name in rule["inputs"]]
                 level = _evaluate(rule["table"], tuple(ref["level"] for ref in refs))
                 if level is None:
                     missing += 1

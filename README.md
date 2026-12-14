@@ -161,6 +161,12 @@ release thresholds back to measured brightness values.
 them, checks it against independent captures and shows the remaining
 period and phase combinations at different jitter limits.
 
+**Reconstruct a signal path across ECUs** with the
+[distributed execution guide](docs/signal-chain.md). The same display
+readings fit a direct path and a path with a 20 ms processing task.
+Grap finds a relay measurement that separates them, traces the input
+sample behind each result and shows where a 124.999 ms delay accumulates.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

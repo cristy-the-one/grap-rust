@@ -116,8 +116,11 @@ predicate profile. That mode compares delayed signal levels without
 assigning responses to individual requests. If the task period and
 phase are known, [sampled controller inference](signal-memory.md)
 can also compare timers, cancellation, latches and hysteresis on
-separate IDs. The general controller learner above uses explicit
-input and output pairs.
+separate IDs. Use [clock inference](signal-clock.md) to estimate the
+period, phase and jitter of one task. When several tasks pass the
+signal along, [compare execution chains](signal-chain.md) to separate
+transport time from scheduling waits and plan intermediate measurements.
+The general controller learner above uses explicit input and output pairs.
 
 ## Reproduce and inspect the evidence
 

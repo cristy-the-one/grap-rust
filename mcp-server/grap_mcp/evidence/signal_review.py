@@ -153,7 +153,7 @@ def _chart(run, config):
         color = "#3e6393" if name == RESPONSE else "#127869"
         for tick in (1, 25.5, 50, 74.5, 99):
             yield f'<line x1="{tick}%" x2="{tick}%" y1="0" y2="44" stroke="#dbe4eb"/>'
-        if name != RESPONSE:
+        if name in config["inputs"]:
             for a, b, level in _segments(rows, config["signals"][name]["max_gap_us"]):
                 y = 33 - level * 22
                 yield f'<line x1="{x(a)}" x2="{x(b)}" y1="{y}" y2="{y}" stroke="{color}" stroke-width="2"/>'

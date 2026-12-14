@@ -21,6 +21,14 @@ def bracket(rows, when):
     return rows[pos - 1:pos + 1] if 0 < pos < len(rows) else []
 
 
+def source_at(run, name, when, config):
+    """Cite the exact input or its two neighbors. Only close, equal levels fill the gap."""
+    pair = bracket(run["samples"][name], when)
+    known = (pair and pair[0]["level"] == pair[-1]["level"]
+             and pair[-1]["us"] - pair[0]["us"] <= config["signals"][name]["max_gap_us"])
+    return dict(signal=name, level=pair[0]["level"] if known else None, lines=[r["line"] for r in pair])
+
+
 def _signal(database, rule, name):
     if (not isinstance(rule, dict) or set(rule) != {"signal", "op", "value", "max_gap_us"}
             or not isinstance(rule["signal"], str) or rule["signal"].count(".") != 1):
@@ -55,9 +63,9 @@ def _signal(database, rule, name):
 def _profile(raw, database):
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=recordings._unique, parse_float=Decimal)
     required = {"channel", "inputs", "output"}
-    modes = ("delay_us", "memory", "clock")
+    modes = ("delay_us", "memory", "clock", "chain")
     if not isinstance(data, dict) or not any(set(data) - {"reset_id"} == required | {mode} for mode in modes):
-        raise ValueError("expected channel, inputs, output, either delay_us or memory or clock and optional reset_id")
+        raise ValueError("expected channel, inputs, output, either delay_us or memory or clock or chain and optional reset_id")
     if not isinstance(data["channel"], str) or not recordings._CHANNEL.fullmatch(data["channel"]):
         raise ValueError("invalid CAN channel")
     reset = recordings._identifier(data["reset_id"]) if "reset_id" in data else None
@@ -71,13 +79,24 @@ def _profile(raw, database):
     if (not isinstance(inputs, dict) or not 1 <= len(inputs) <= 4 or RESPONSE in inputs
             or not all(recordings._EVENT.fullmatch(name) for name in inputs)):
         raise ValueError("expected one to four lowercase input aliases, excluding response")
+    selected = {name: inputs[name] for name in sorted(inputs)}
+    if "chain" in data:
+        from .chain_timing import settings as chain_settings
+        chain, taps = chain_settings(data["chain"], inputs)
+        selected.update(taps)
+    selected[RESPONSE] = data["output"]
     specs, messages = {}, {}
-    for name in [*sorted(inputs), RESPONSE]:
-        spec, message = _signal(database, data["output"] if name == RESPONSE else inputs[name], name)
+    for name, definition in selected.items():
+        spec, message = _signal(database, definition, name)
         if spec["identifier"] == reset or any(spec["signal"] == other["signal"] for other in specs.values()):
             raise ValueError("select distinct signals and a separate reset frame")
         specs[name] = spec
         messages.setdefault(spec["identifier"], (message, {}))[1][name] = spec
+    if "chain" in data:
+        from .signal_ticks import predicate_levels
+        chain["levels"] = predicate_levels(specs[chain["input"]], messages)
+        return dict(channel=data["channel"], chain=chain, reset_id=reset,
+                    inputs=sorted(inputs), signals=specs), messages
     if "memory" in data or "clock" in data:
         from .signal_ticks import settings
         mode = "clock" if "clock" in data else "memory"

@@ -104,8 +104,10 @@ The [memory profile](../examples/display-signals/memory.json) uses the same
 [DBC](../examples/display-signals/display.dbc), `channel`, optional
 `reset_id`, input predicates, output predicate and gap limits as the
 [fixed-delay analysis](signal-delays.md#use-your-own-data). Select exactly
-one of `delay_us` and `memory`. Provide independent files for training and
-validation. Repeat `--holdout` for additional test captures.
+one analysis per profile. Use `memory` for a known clock, `clock` to fit
+one schedule, `chain` for [several communicating tasks](signal-chain.md)
+or `delay_us` for a fixed delay. Provide independent files for training
+and validation. Repeat `--holdout` for additional test captures.
 
 | Field in `memory` | Meaning |
 | --- | --- |
