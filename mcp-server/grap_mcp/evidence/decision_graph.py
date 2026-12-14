@@ -5,6 +5,32 @@ import json
 from .decision_uncertainty import allowed
 
 
+def _discovery(graph, report, index):
+    discovery = report["discovery"]
+    question, cases = index["question"], index["cases"]
+    proposed = index["proposals"] = {}
+    validation = report["observations"][discovery["fit_count"]:]
+    for candidate in discovery.get("candidates", []):
+        node = proposed[candidate["id"]] = graph.add_node(candidate["id"], "DecisionProposal")
+        graph.add_edge(question, node, 1.0, dict(role="proposes", survives=candidate["survives"],
+                                                faults=str(candidate["faults"])))
+        for parent in sorted({rule["model"] for rule in candidate["rules"]}):
+            graph.add_edge(node, index["models"][parent], 1.0, dict(role="revises"))
+        for key, value in candidate["answers"].items():
+            graph.add_edge(node, cases[key], 1.0, dict(role="forecasts", answer=value))
+        for kind, positions in candidate["holdout"].items():
+            if positions:
+                row = validation[positions[0] - 1]
+                obs = index["observations"][f'{row["file"]}/{row["line"]}']
+                graph.add_edge(node, obs, 1.0, dict(role="holdout_example", outcome=kind,
+                                                   count=str(len(positions))))
+    if discovery.get("plan", {}).get("state") == "optimal":
+        root = discovery["plan"]["steps"][0]
+        graph.add_edge(question, cases[root["case"]], 1.0, dict(role="distinguish_next", cost=str(root["cost"])))
+    if test := discovery.get("challenge"):
+        graph.add_edge(question, cases[test["case"]], 1.0, dict(role="challenge_next", answer=test["answer"]))
+
+
 def record(graph, report):
     spec = report["spec"]
     settings = spec.get("uncertainty")
@@ -63,6 +89,9 @@ def record(graph, report):
     if report.get("verification", {}).get("state") == "optimal":
         root = report["verification"]["steps"][0]
         graph.add_edge(question, cases[root["case"]], 1.0, dict(role="verify_next", cost=str(root["cost"])))
+    index = dict(question=question, sources=sources, cases=cases, checks=checks, models=models,
+                 observations=observations)
+    if "discovery" in report:
+        _discovery(graph, report, index)
     graph.save()
-    return dict(question=question, sources=sources, cases=cases, checks=checks, models=models,
-                observations=observations)
+    return index

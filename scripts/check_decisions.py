@@ -18,6 +18,10 @@ def _artifacts(report):
     yield "report.json", json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     yield "review.html", decision_review.render(report)
     yield "record.csv", decision_files.worksheet(report)
+    if candidates := report.get("discovery", {}).get("candidates"):
+        # All fitted tables are exported, including any subsequently refuted by holdout data.
+        question = dict(report["spec"], models={c["id"]: c["answers"] for c in candidates})
+        yield "hypotheses.json", json.dumps(question, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     if study := report.get("workloads"):
         from grap_mcp.evidence import workload_study
         yield "workloads.csv", workload_study.export(study)
@@ -66,6 +70,9 @@ def main(argv=None):
                         help="require feasibility under another reported workload with --designs, repeatable")
     parser.add_argument("--graph", action="store_true", help="also save the evidence graph with --out")
     parser.add_argument("--observations", type=Path, action="append", default=[], help="filled CSV, repeatable")
+    parser.add_argument("--explain", action="store_true", help="seek missing conditions when no model fits")
+    parser.add_argument("--holdout", type=Path, action="append", default=[],
+                        help="test proposed explanations on fresh readings after fitting, repeatable")
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("--out", type=Path, help="create a fresh report directory")
     output.add_argument("--check", type=Path, help="recompute an existing report from the same inputs")
@@ -73,11 +80,12 @@ def main(argv=None):
     if args.graph and not args.out:
         parser.error("--graph needs --out")
     try:
-        report = decision_files.read(args.question, args.observations, designs=args.designs, scenarios=args.scenario)
+        report = decision_files.read(args.question, args.observations, designs=args.designs, scenarios=args.scenario,
+                                     explain=args.explain, holdout=args.holdout)
         if args.out:
             _write(report, args.out, args.graph)
         else:
-            optional = {"workloads.csv", "robust-design.json"}
+            optional = {"workloads.csv", "robust-design.json", "hypotheses.json"}
             for name, value in _artifacts(report):
                 optional.discard(name)
                 if (args.check / name).read_bytes() != value.encode():

@@ -208,6 +208,12 @@ and faulty sources, find the cheapest next test and see which readings
 would have to be wrong to reverse a prediction. In the scheduling example,
 8 of 288 designs meet the limits under all three workloads.
 
+**Investigate a result that no model explains** with the
+[missing conditions guide](docs/missing-conditions.md). Grap proposes
+small rule changes and chooses a test to distinguish them. Follow a
+parcel through two rounds of experiments, including one that rules
+out every initial explanation.
+
 **Check execution evidence** with the [evidence guide](docs/evidence.md).
 Trace one requirement through test definitions to CI results, compare cached
 and executed runs, or inspect a signal across separate AUTOSAR configurations.

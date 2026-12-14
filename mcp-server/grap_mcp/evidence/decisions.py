@@ -91,10 +91,21 @@ def _plan(cases, checks, models, survivors, readings, budget):
     return plan
 
 
-def analyze(spec, evidence=(), *, budget=decision_plan.MAX_WORK):
+def analyze(spec, evidence=(), *, budget=decision_plan.MAX_WORK, explain=False, holdout=()):
     """Deduce changes only when all alternatives agree on the relationship."""
-    evidence = list(evidence)
-    pairs = decision_cases.validate(spec, evidence)
+    evidence, holdout = list(evidence), list(holdout)
+    if holdout and not explain:
+        raise ValueError("holdout readings require explanation discovery")
+    all_rows = evidence + holdout
+    pairs = decision_cases.validate(spec, all_rows)
+    result = _assess(spec, pairs, all_rows, budget)
+    if explain:
+        from . import decision_discovery
+        result["discovery"] = decision_discovery.search(spec, evidence, holdout, budget)
+    return result
+
+
+def _assess(spec, pairs, evidence, budget):
     if "uncertainty" in spec:
         from . import decision_uncertainty
         result = decision_uncertainty.assess(spec, pairs, evidence, budget)

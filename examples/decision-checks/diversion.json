@@ -1,0 +1,30 @@
+{
+  "question": "What sends a parcel to manual inspection?",
+  "cases": {
+    "reference": {"inputs": {"width_mm": 400, "chilled": false, "station": "east"}, "cost": 6},
+    "diverted": {"inputs": {"width_mm": 401, "chilled": true, "station": "west"}, "cost": 6},
+    "wide": {"inputs": {"width_mm": 401, "chilled": false, "station": "east"}, "cost": 5},
+    "cold": {"inputs": {"width_mm": 400, "chilled": true, "station": "east"}, "cost": 1},
+    "west": {"inputs": {"width_mm": 400, "chilled": false, "station": "west"}, "cost": 2},
+    "oversize": {"inputs": {"width_mm": 402, "chilled": false, "station": "west"}, "cost": 4},
+    "boundary": {"inputs": {"width_mm": 401, "chilled": false, "station": "west"}, "cost": 6}
+  },
+  "checks": [
+    {
+      "base": "reference",
+      "edit": "wide",
+      "expect": "hold"
+    }
+  ],
+  "models": {
+    "normal": {
+      "reference": "auto",
+      "diverted": "auto",
+      "wide": "auto",
+      "cold": "auto",
+      "west": "auto",
+      "oversize": "auto",
+      "boundary": "auto"
+    }
+  }
+}

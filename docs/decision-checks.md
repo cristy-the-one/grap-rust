@@ -65,6 +65,10 @@ to expose the conflict. It retains measured results and withdraws the
 prediction about the unmeasured unsigned release. Inspect the readings,
 check that the environments match, then reconsider the policies.
 
+Add `--explain` to investigate the missing condition. The
+[release example](missing-conditions.md#try-the-release-policy) proposes
+a rule for previews and a fresh experiment that could rule it out.
+
 ## Check observed behavior without a model
 
 ```powershell

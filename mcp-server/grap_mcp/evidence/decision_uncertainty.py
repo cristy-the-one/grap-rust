@@ -65,6 +65,12 @@ class Evidence:
     def plausible(self, key):
         return [v for v, mask in self.bad[key].items() if mask.bit_count() <= self.limit]
 
+    def faults(self, answers):
+        mask = 0
+        for key, value in answers.items():
+            mask |= self.bad[key][value]
+        return mask
+
     def joint(self, base, edit):
         # Direct verification may rely only on evidence about these two cases.
         for a, first in self.bad[base].items():
@@ -83,10 +89,7 @@ class Evidence:
                 raise ValueError(f"more than {MAX_COMPLETIONS} completions, narrow the missing answers")
             for values in product(*domains):
                 answers = dict(zip(keys, values))
-                faults = 0
-                for key, value in answers.items():
-                    faults |= self.bad[key][value]
-                yield World(model, answers, faults)
+                yield World(model, answers, self.faults(answers))
 
 
 def _verdict(possible, expected, relation, endpoints):
@@ -135,7 +138,8 @@ def _comparison(pair, cases, data, worlds, supported):
                 verdict=verdict, errors=errors)
 
 
-def _solve(cases, targets, live, data, budget):
+def plan_measurements(cases, targets, live, data, budget):
+    """Distinguish the requested targets under the fault allowance remaining in each world."""
     tests = {k: (case.get("cost", 1), [w.answers[k] for w in live])
              for k, case in cases.items() if case.get("cost", 1) is not None}
     remaining = [data.limit - w.cost for w in live]
@@ -152,7 +156,7 @@ def _plan(cases, checks, live, data, budget):
     unsettled = {i: r for i, r in enumerate(checks, 1) if r["effect"] in ("unknown", "depends")}
     targets = [[paired.effect(w.answers[r["base"]], w.answers[r["edit"]]) for r in unsettled.values()]
                for w in live]
-    return dict(_solve(cases, targets, live, data, budget), checks=list(unsettled))
+    return dict(plan_measurements(cases, targets, live, data, budget), checks=list(unsettled))
 
 
 def _verification(cases, checks, pending, data, budget):
@@ -173,11 +177,8 @@ def _verification(cases, checks, pending, data, budget):
     live = []
     for values in direct:
         answers = dict(zip(keys, values, strict=True))
-        faults = 0
-        for key, value in answers.items():
-            faults |= data.bad[key][value]
-        live.append(World(None, answers, faults))
-    plan = _solve({k: cases[k] for k in keys}, targets, live, data, budget)
+        live.append(World(None, answers, data.faults(answers)))
+    plan = plan_measurements({k: cases[k] for k in keys}, targets, live, data, budget)
     for node in plan.get("steps", []):
         if "effects" in node:
             node["verdict"] = node.pop("effects")[0]

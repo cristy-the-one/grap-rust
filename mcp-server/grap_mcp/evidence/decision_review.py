@@ -4,7 +4,7 @@ from collections import Counter
 from html import escape
 
 from .review import _STYLE
-from . import uncertainty_review
+from . import discovery_review, uncertainty_review
 
 
 _EFFECT = {"change": "Changes", "hold": "Unchanged", "depends": "Models disagree", "unknown": "Unknown"}
@@ -44,6 +44,8 @@ def _inputs(case):
 def summary(report):
     lines = [report["spec"]["question"], f'Decision analysis  {report["state"]}']
     lines.extend(uncertainty_review.summary(report))
+    if "discovery" in report:
+        lines.extend(discovery_review.summary(report["discovery"]))
     if (conflict := report.get("conflict")) and conflict["kind"] != "fault_budget":
         why = "Readings disagree" if conflict["kind"] == "readings" else "No model fits"
         lines.append(f'  {why}  {_join(conflict["cases"])}')
@@ -91,7 +93,8 @@ def _tree(node):
 def _next(report):
     plan = report.get("plan", {})
     state = plan.get("state")
-    yield '<section class="panel"><h2>What evidence would settle this?</h2>'
+    title = "Original decision" if "discovery" in report else "What evidence would settle this?"
+    yield f'<section class="panel"><h2>{title}</h2>'
     if report["failed_cases"]:
         yield f'<p class="fail">Incorrect answers · {_join(report["failed_cases"])}</p>'
     if "neighborhood" in report:
@@ -99,7 +102,10 @@ def _next(report):
                'immediate alternatives. The decision is whether the design meets every search limit. '
                'Two rejected designs can fail for different reasons.</p>')
     if report.get("conflict", {}).get("kind") == "fault_budget":
-        yield '<p>Resolve the evidence conflict before choosing a measurement.</p>'
+        if "discovery" in report:
+            yield '<p>No original model fits within the source fault allowance.</p>'
+        else:
+            yield '<p>Resolve the evidence conflict before choosing a measurement.</p>'
     elif conflict := report.get("conflict"):
         issue = ("Repeated readings disagree" if conflict["kind"] == "readings" else
                  "No listed model fits this set of readings. Removing any one from this set restores a possible model")
@@ -234,6 +240,8 @@ def render(report):
     scope = f'{len(report["survivors"])} compatible models'
     comparisons = f'{len(report["checks"])} comparisons'
     coverage = sum(bool(c["observed"]) for c in report["checks"]), "Measured pairs"
+    if "discovery" in report and len(report["checks"]) == 1:
+        comparisons = "1 comparison"
     if data := report.get("uncertainty"):
         scope = "1 compatible assignment" if data["remaining"] == 1 else f'{data["remaining"]} compatible assignments'
         if len(report["checks"]) == 1:
@@ -243,8 +251,15 @@ def render(report):
         scope = f'{len(study["profiles"])} workload profiles'
     cards = ((counts["change"], "Changes"), (counts["hold"], "Unchanged"),
              (counts["unknown"] + counts["depends"], "Undecided"), coverage)
-    stats = "".join(f'<div><strong>{n}</strong>{label}</div>' for n, label in cards)
     extra = []
+    if "discovery" in report:
+        discovery = report["discovery"]
+        if candidates := discovery.get("candidates"):
+            scope = "No original model fits"
+            cards = ((discovery["fit_count"], "Fitting readings"), (discovery["holdout_count"], "Held-out readings"),
+                     (len(candidates), "Proposals"), (len(discovery["survivors"]), "Still possible"))
+        extra.extend(discovery_review.render(report))
+    stats = "".join(f'<div><strong>{n}</strong>{label}</div>' for n, label in cards)
     if "uncertainty" in report:
         extra.extend(uncertainty_review.bounds(report))
     if "workloads" in report:

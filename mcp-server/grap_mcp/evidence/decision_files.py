@@ -55,9 +55,11 @@ def _observations(raw, spec, scope):
             yield dict(case=key, answer=answer or None, source=source), reader.line_num
 
 
-def read(path, files=(), *, designs=False, scenarios=()):
-    if len(files) > 64:
+def read(path, files=(), *, designs=False, scenarios=(), explain=False, holdout=()):
+    if len(files) + len(holdout) > 64:
         raise ValueError("use at most 64 observation files")
+    if holdout and not explain:
+        raise ValueError("--holdout requires --explain")
     reader = recordings.CaptureFiles()
     raw, meta = reader.load(path, "question")
     spec = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=recordings._unique)
@@ -82,16 +84,17 @@ def read(path, files=(), *, designs=False, scenarios=()):
         spec, neighborhood = decision_designs.question(spec)
         scope = meta["sha256"]
     decision_cases.validate(spec, [])
-    evidence, locations = [], []
-    for i, file in enumerate(files, 1):
-        raw, meta = reader.load(file, f"R{i}")
-        sources.append(meta)
-        for observation, line in _observations(raw, spec, scope):
-            if len(evidence) >= decision_cases.MAX_SAMPLES:
-                raise ValueError("too many observations")
-            evidence.append(observation)
-            locations.append(dict(file=meta["id"], line=line))
-    report = decisions.analyze(spec, evidence)
+    evidence, validation, locations = [], [], []
+    for prefix, paths, rows in (("R", files, evidence), ("V", holdout, validation)):
+        for i, file in enumerate(paths, 1):
+            raw, meta = reader.load(file, f"{prefix}{i}")
+            sources.append(meta)
+            for observation, line in _observations(raw, spec, scope):
+                if len(locations) >= decision_cases.MAX_SAMPLES:
+                    raise ValueError("too many observations")
+                rows.append(observation)
+                locations.append(dict(file=meta["id"], line=line))
+    report = decisions.analyze(spec, evidence, explain=explain, holdout=validation)
     if designs:
         report.update(scope=scope, neighborhood=neighborhood)
     if scenarios:

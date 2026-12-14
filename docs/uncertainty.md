@@ -111,6 +111,10 @@ If nothing fits, `conflict` identifies one smallest set to investigate.
 This does not identify which instruments are actually faulty. Unmodeled
 behavior could explain the same evidence.
 
+If every model exceeds the allowance, [search for missing conditions](missing-conditions.md).
+The search keeps the same source groupings and fault allowance. Use
+fresh sources to test proposed explanations.
+
 For a direct requirement Grap considers every pair of labels consistent
 with the two endpoints' readings and the shared fault allowance. A pass
 requires every such pair to pass. If all fail, the requirement fails.
