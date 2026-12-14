@@ -98,7 +98,7 @@ def _paths(anchored, costs, m, limit):
     return left, right
 
 
-def locate(old, recent, old_limit, limit):
+def locate(old, recent, old_limit, limit, *, price_final=False):
     """Cut i is the gap after i new trials. Calibration forms one fixed era.
 
     Consistency on common prefixes is necessary and sufficient without a
@@ -124,7 +124,15 @@ def locate(old, recent, old_limit, limit):
     for start, end in zip(cuts, (*cuts[1:], n)):
         excluded |= costs[start][end] << m
     sources = [run["source"] for i, run in enumerate([*old, *recent]) if excluded & (1 << i)]
-    return dict(minimum_changes=count, sensitivity=sensitivity, boundaries=[sorted(s) for s in positions],
-                stationarity_rejected_at=len(anchored) if n not in anchored else None,
-                current_from=max(positions[-1]) + 1 if positions else 1,
-                example=dict(cuts=list(cuts), excluded=sources))
+    result = dict(minimum_changes=count, sensitivity=sensitivity, boundaries=[sorted(s) for s in positions],
+                  stationarity_rejected_at=len(anchored) if n not in anchored else None,
+                  current_from=max(positions[-1]) + 1 if positions else 1,
+                  example=dict(cuts=list(cuts), excluded=sources))
+    if price_final and count:
+        # A proposed final rule must also pay for inconsistent earlier runs.
+        # Retain the cheapest prefix for each feasible final cut, independent
+        # of the specific suffix chosen in the example above.
+        result["prefix_costs"] = [
+            dict(after=i, faults=min(loss for loss, path in left[i].items() if len(path) == count - 1))
+            for i in sorted(positions[-1])]
+    return result

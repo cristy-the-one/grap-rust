@@ -1,0 +1,7 @@
+{
+  "load_one": {
+    "state": 1,
+    "cost": 6,
+    "instruction": "Load exactly one pending retry through the independent test fixture. Start the clock when it reports ready."
+  }
+}

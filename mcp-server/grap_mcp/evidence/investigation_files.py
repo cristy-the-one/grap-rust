@@ -5,8 +5,14 @@ import json
 from pathlib import Path
 
 from . import decision_cases, decision_files, investigation, investigation_review, recordings, report_files
-from . import identification, identification_files, identification_review
+from . import explanation, explanation_review, identification, identification_files, identification_review
 from .invention import identity
+from .timed_trials import TimedTrials
+
+
+_REVIEWS = {identification.Session: identification_review, explanation.Session: explanation_review,
+            investigation.Session: investigation_review}
+_ENGINES = {engine.FORMAT: engine for engine in (identification, explanation, investigation)}
 
 
 def _json(obj):
@@ -24,8 +30,7 @@ def read_json(path):
 
 
 def summary(session, report):
-    review = identification_review if isinstance(session, identification.Session) else investigation_review
-    return review.summary(report)
+    return _REVIEWS[type(session)].summary(report)
 
 
 def _readings(reader, spec, paths, request=None):
@@ -84,10 +89,10 @@ def _inventory(reader, spec, supply):
     return inventory
 
 
-def continue_study(session, *, reply=None, supply=()):
+def continue_study(session, *, reply=None, supply=(), preparation="default"):
     """Expose one requested reading at a time. Never use acquisition inventory to pick tests."""
-    if isinstance(session, identification.Session):
-        return identification_files.continue_study(session, reply, supply)
+    if isinstance(session, TimedTrials):
+        return identification_files.continue_study(session, reply, supply, preparation=preparation)
     reader = recordings.CaptureFiles()
     if reply:
         request = session.request
@@ -124,24 +129,27 @@ def _artifacts(session):
         raise ValueError("journal exceeds the replay size limit")
     yield "journal.json", raw
     yield "report.json", _json(report)
-    if isinstance(session, identification.Session):
-        yield "review.html", identification_review.render(report, journal).encode()
+    yield "review.html", _REVIEWS[type(session)].render(report, journal).encode()
+    if isinstance(session, TimedTrials):
         if request := session.request:
             yield "record.csv", identification_files.worksheet(request).encode()
+            if "preparation" in request:
+                yield "instructions.txt", explanation_review.instructions(report, request).encode()
         if report["state"] == "identified":
             from . import identification_rust
             certificate = session.certificate()
             yield "certificate.json", _json(certificate)
             yield "controller.rs", identification_rust.render(certificate).encode()
         return
-    yield "review.html", investigation_review.render(report, journal).encode()
     if request := session.request:
         yield "record.csv", decision_files.worksheet(dict(spec=session.catalog()), request=request).encode()
 
 
 def resume(folder):
     log = read_json(folder / "journal.json")
-    engine = identification if isinstance(log, dict) and log.get("format") == identification.FORMAT else investigation
+    if not isinstance(log, dict) or not isinstance(log.get("format"), str) or log["format"] not in _ENGINES:
+        raise ValueError("invalid investigation journal")
+    engine = _ENGINES[log["format"]]
     session = engine.replay(log)
     check(folder, session)
     return session
@@ -149,8 +157,10 @@ def resume(folder):
 
 def check(folder, session):
     optional = {"record.csv"}
-    if isinstance(session, identification.Session):
+    if isinstance(session, TimedTrials):
         optional.update(("controller.rs", "certificate.json"))
+    if isinstance(session, explanation.Session):
+        optional.add("instructions.txt")
     report_files.check(folder, _artifacts(session), optional)
 
 
@@ -168,6 +178,7 @@ def write(session, dest, graph=False):
         for name, value in _artifacts(session):
             (folder / name).write_bytes(value)
         if graph:
-            from . import identification_graph, investigation_graph
-            graph_export = identification_graph if isinstance(session, identification.Session) else investigation_graph
-            write_graph(folder, graph_export, session.report(), session.journal())
+            from . import explanation_graph, identification_graph, investigation_graph
+            exporters = {identification.Session: identification_graph, explanation.Session: explanation_graph,
+                         investigation.Session: investigation_graph}
+            write_graph(folder, exporters[type(session)], session.report(), session.journal())

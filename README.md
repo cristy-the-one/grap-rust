@@ -277,7 +277,13 @@ counterexample inside continuous recordings.
 new measurements with a verified controller. A missed prediction can
 expose a gap in the original model. If the same timed inputs now require
 different answers, Grap locates the possible changes and starts a new
-study using the runs that all the simplest explanations put together.
+study using the runs that every minimum-change explanation assigns to
+the final interval.
+
+**Test [why the behavior changed](docs/explaining-change.md).** Did the
+queue advance farther on a retry, or did its response to a submission
+change? Grap finds edits that fit the timeline, invents trials to
+separate them and shows when an independent preparation is needed.
 
 **Check whether an answer changes for the right reason** with the
 [decision review](docs/decision-checks.md). Compare one input at a time,

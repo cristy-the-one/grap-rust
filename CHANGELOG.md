@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Engineering analysis
 
+- [Explain a change](docs/explaining-change.md) by testing edits to the starting state, output or transition destination. Design costed experiments, recognize equivalent explanations and challenge them with independent preparations.
 - [Track changes in behavior](docs/learning-under-change.md). Separate failed predictions from contradictory measurements, locate every feasible boundary for the minimum number of changes and learn a replacement controller from recent runs.
 - [Investigate imperfect resets](docs/imperfect-resets.md) with matched experiments, a shared fault allowance and measured evidence of persistent state. Find the cheapest recovery sequence in an identified model or test for retained history with an uncontrolled start.
 - [Identify stateful behavior](docs/active-identification.md) through budgeted reset experiments. Challenge the assumed state limit and export a checkable certificate, measured distinctions and a standalone Rust controller.
