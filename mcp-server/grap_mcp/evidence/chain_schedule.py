@@ -256,11 +256,18 @@ class Schedule:
                     self.complete(job, now)
 
 
-def run(stages, streams, budget):
-    """Report exact offered load before attempting a periodic execution proof."""
-    loads, jobs = {}, {}
+def utilization(streams):
+    """Keep admission and ranking decisions exact even close to a utilization limit."""
+    loads = {}
     for s in streams:
         loads[s.resource] = loads.get(s.resource, 0) + Fraction(s.cost, s.period)
+    return loads
+
+
+def run(stages, streams, budget):
+    """Report exact offered load before attempting a periodic execution proof."""
+    loads, jobs = utilization(streams), {}
+    for s in streams:
         jobs[s.name] = dict(resource=s.resource, kind="bus" if s.bus else "cpu", cost_us=s.cost,
                             period_us=s.period, priority=s.priority, deadline_us=s.deadline)
     overloaded = [name for name, load in loads.items() if load > 1]

@@ -127,6 +127,9 @@ changes on the surviving chains. The original measurements and planned
 experiments stay unchanged.
 Use [`--resources`](resource-scheduling.md) to check periodic CPU jobs
 and bus frames, either on the fitted chains alone or with `--what-if`.
+Add [`--synthesize`](architecture-synthesis.md) to search allowed schedule
+changes under a deadline and CPU and bus limits. Grap ranks feasible
+designs and exports the selected settings for a one-design replay.
 The general controller learner above uses explicit input and output pairs.
 
 ## Reproduce and inspect the evidence

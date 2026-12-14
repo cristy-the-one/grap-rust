@@ -182,6 +182,12 @@ A display job misses its deadline at just 4.2% processor load. Moving
 one competing job by 750 µs restores the deadline with the same load.
 Grap traces the interruption and compares seven design changes.
 
+**Find a schedule that meets a deadline** with the
+[architecture synthesis guide](docs/architecture-synthesis.md). Grap checks
+288 combinations of periods, phases, priorities and CPU assignments.
+Fifteen meet the 125 ms target under load. The review shows what each
+edit fixes and how much CPU time a faster response would cost.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

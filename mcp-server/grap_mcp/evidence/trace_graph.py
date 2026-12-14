@@ -215,6 +215,8 @@ def record_chain(graph, report):
         _record_changes(graph, report["what_if"], index, samples, config["input"])
     if "resources" in report:
         _record_schedules(graph, report["resources"], index)
+    if "synthesis" in report:
+        _record_synthesis(graph, report["synthesis"], index)
     graph.save()
     return index
 
@@ -247,20 +249,25 @@ def _record_changes(graph, study, index, samples, trigger):
                                         after_us=str(replay["after_ticks"][-1] - at)))
 
 
+def _schedule_node(graph, key, row):
+    node = graph.add_node(key, "ResourceSchedule")
+    jobs = {name: graph.add_node(f"{key} / {name}", "ScheduledJob") for name in row["jobs"]}
+    for name, job in row["jobs"].items():
+        attrs = {k: str(v) for k, v in job.items() if k not in ("interference_us", "timeline")}
+        graph.add_edge(node, jobs[name], 1.0, dict(role="schedules", name=name, **attrs))
+        for other, us in job.get("interference_us", {}).items():
+            graph.add_edge(jobs[name], jobs[other], 1.0, dict(role="delayed_by", work_us=str(us)))
+    return node
+
+
 def _record_schedules(graph, study, index):
     """Keep assumed service times and competition distinct from captured signal frames."""
     nodes = index["schedules"] = {}
     source = graph.add_node(study["source"]["sha256"], "ResourceProfile") if "source" in study else None
     for key, row in study["schedules"].items():
-        node = nodes[key] = graph.add_node(key, "ResourceSchedule")
+        node = nodes[key] = _schedule_node(graph, key, row)
         if source is not None:
             graph.add_edge(node, source, 1.0, dict(role="assumes", state=row["state"]))
-        jobs = {name: graph.add_node(f"{key} / {name}", "ScheduledJob") for name in row["jobs"]}
-        for name, job in row["jobs"].items():
-            attrs = {k: str(v) for k, v in job.items() if k not in ("interference_us", "timeline")}
-            graph.add_edge(node, jobs[name], 1.0, dict(role="schedules", name=name, **attrs))
-            for other, us in job.get("interference_us", {}).items():
-                graph.add_edge(jobs[name], jobs[other], 1.0, dict(role="delayed_by", work_us=str(us)))
     for case in study.get("baseline", {}).get("cases", []):
         graph.add_edge(index["rules"][case["chain"]], nodes[case["schedule"]], 1.0, dict(role="scheduled_as"))
     for name, scenario in study["scenarios"].items():
@@ -268,6 +275,42 @@ def _record_schedules(graph, study, index):
             graph.add_edge(index["scenarios"][name], nodes[case["schedule"]], 1.0,
                            dict(role="scheduled_as", chain=case["chain"], state=scenario["state"],
                                 shortlisted=name in study["shortlist"]))
+
+
+def _record_synthesis(graph, study, index):
+    """Keep proposals separate from observations, with paths to the surviving chains and edit checks."""
+    digest = study.get("source", {}).get("sha256", "Architecture search")
+    root = index["search"] = graph.add_node(digest, "DesignSearch")
+    designs = index["designs"] = {}
+    groups = {i: rank for rank, group in enumerate(study["frontier"], 1) for i in group}
+    for row in study["designs"]:
+        key = f'D{row["id"]}'
+        node = designs[key] = graph.add_node(key, "ArchitectureDesign")
+        attrs = dict(role="evaluates", state=row["state"])
+        if row["id"] in groups:
+            attrs["frontier_group"] = str(groups[row["id"]])
+        for field in ("edits", "worst_us", "cpu_us_per_s", "bus_us_per_s", "detail"):
+            if field in row:
+                attrs[field] = str(row[field])
+        graph.add_edge(root, node, 1.0, attrs)
+        if "chain" in row:
+            graph.add_edge(node, index["rules"][row["chain"]], 1.0, dict(role="fails_for", check=row["state"]))
+    if choice := study.get("choice"):
+        key = f'D{choice["id"]}'
+        selected = designs[key]
+        graph.add_edge(root, selected, 1.0, dict(role="selects", deadline_us=str(study["request"]["deadline_us"])))
+        for edit in choice["changes"]:
+            if i := edit.get("undo"):
+                graph.add_edge(selected, designs[f"D{i}"], 1.0, dict(role="reverts_to", field=edit["key"],
+                                                                     state=study["designs"][i - 1]["state"]))
+        for i, case in enumerate(choice["cases"], 1):
+            name = f"{key} / {i}"
+            node = index["schedules"][name] = _schedule_node(graph, name, case["schedule"])
+            attrs = dict(role="scheduled_as", chain=case["chain"], worst_us=str(case["schedule"]["range_us"][1]))
+            if pair := case["comparison"]:
+                attrs["delta_max_us"] = str(pair["delta_us"][1])
+            graph.add_edge(selected, node, 1.0, attrs)
+            graph.add_edge(node, index["rules"][case["chain"]], 1.0, dict(role="uses_baseline"))
 
 
 def record_clock(graph, report):

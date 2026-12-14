@@ -9,6 +9,8 @@ This example extends the [four-task chain](signal-delivery.md#revisit-the-four-t
 The captures are synthetic. Execution costs, frame lengths, priorities
 and deadlines are explicit assumptions. Grap keeps the original evidence
 and [timing-only predictions](what-if.md) separate from the schedule.
+To have Grap choose the changes, try the [architecture search](architecture-synthesis.md)
+on this same workload.
 
 ## Reproduce the comparison
 
@@ -163,7 +165,7 @@ loss pattern. Only a repeated state establishes the periodic tail.
 Startup is included. Each proposal is compared with the scheduled
 original at identical input onsets.
 
-- `resources.csv` lists every design, case, job, deadline and worst
+- `resources.csv` lists the original and each explicit proposal by case, job, deadline and worst
   response. The interference column accounts for other work while
   that job was pending. A case number matches its row within the
   corresponding proposal in `what-if.csv`.
@@ -178,7 +180,8 @@ original at identical input onsets.
   and paired intervals. Exhaustion withholds the shortlist. A separate
   200,000-window budget limits common test search. Check `resources.state`
   and individual outcomes. The command's exit code still describes the
-  fitted evidence.
+  fitted evidence unless you also request `--synthesize`, which reports
+  whether the search found a design.
 - Results are conditional on fixed service times and the stated
   priorities and phases. They do not bound arbitrary jitter, execution
   time variation, context switching, retransmissions, locks or unmodeled

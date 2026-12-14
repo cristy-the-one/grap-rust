@@ -30,7 +30,7 @@ class SignalMode:
 @cache
 def _signal_modes():
     """Keep each analysis, its review, exports and graph together."""
-    from grap_mcp.evidence import chain_change_review, chain_resource_review, chain_review
+    from grap_mcp.evidence import chain_change_review, chain_design_review, chain_resource_review, chain_review
     from grap_mcp.evidence import clock_review, memory_review, signal_review, trace_graph
     from grap_mcp.evidence import signal_chain, signal_clock, signal_delays, signal_memory
 
@@ -46,7 +46,9 @@ def _signal_modes():
                             lambda r: r["plan"]["experiments"],
                             (("task-chains.csv", chain_review.chains_csv),
                              ("what-if.csv", chain_change_review.export),
-                             ("resources.csv", chain_resource_review.export))),
+                             ("resources.csv", chain_resource_review.export),
+                             ("designs.csv", chain_design_review.export),
+                             ("chosen-design.json", chain_design_review.selected))),
     }
 
 
@@ -169,6 +171,7 @@ def main(argv=None):
     parser.add_argument("--signals", type=Path, help="predicates and delay_us, memory, clock or chain settings for --dbc")
     parser.add_argument("--what-if", type=Path, help="compare proposed task and link changes on surviving DBC chains")
     parser.add_argument("--resources", type=Path, help="schedule CPU work and bus traffic on DBC chains and proposals")
+    parser.add_argument("--synthesize", type=Path, help="search a design grid against every surviving chain and workload")
     parser.add_argument("--limit", type=int, help="maximum shortlisted controllers (1-8, default 8)")
     parser.add_argument("--depth", type=int, help="maximum events in a proposed experiment (1-8, default 5)")
     output = parser.add_mutually_exclusive_group(required=True)
@@ -180,6 +183,8 @@ def main(argv=None):
         parser.error("--graph needs --out")
     if bool(args.dbc) != bool(args.signals):
         parser.error("use --dbc and --signals together")
+    if args.synthesize and not args.resources:
+        parser.error("--synthesize needs a workload supplied with --resources")
     chain_option = "--resources" if args.resources else "--what-if" if args.what_if else None
     if chain_option and not args.dbc:
         parser.error(f"{chain_option} needs a DBC chain profile")
@@ -200,6 +205,9 @@ def main(argv=None):
             if args.resources:
                 from grap_mcp.evidence import chain_resources
                 report["resources"] = chain_resources.read(report, args.resources)
+            if args.synthesize:
+                from grap_mcp.evidence import chain_synthesis
+                report["synthesis"] = chain_synthesis.read(report, args.synthesize)
         else:
             data = recordings.read(args.training, args.holdout, args.can_map)
             report = trace_learning.learn(data, limit=8 if args.limit is None else args.limit,
@@ -213,6 +221,8 @@ def main(argv=None):
         parser.error(f"{exc}. DBC decoding needs the project's cantools dependency.")
     except (OSError, ValueError, RecursionError, RuntimeError, ArithmeticError) as exc:
         parser.error(str(exc))
+    if args.synthesize:
+        return 0 if "choice" in report["synthesis"] else 1
     return 0 if report["state"] in ("learned", "matched", "repeated", "single", "ambiguous") else 1
 
 

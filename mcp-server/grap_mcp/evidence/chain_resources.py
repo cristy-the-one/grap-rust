@@ -7,6 +7,10 @@ from . import chain_changes, chain_schedule, chain_timing, recordings
 from .state_product import MAX_US
 
 
+class PriorityConflict(ValueError):
+    """An assignment can put two equal priorities on one resource."""
+
+
 def _name(key):
     if not isinstance(key, str) or not recordings._EVENT.fullmatch(key):
         raise ValueError("use short lowercase resource and workload names")
@@ -65,7 +69,7 @@ def _validate(profile, stages):
             _positive(_cost(job, buses), "service time")
             priority = recordings._integer(job["priority"], 0, MAX_US, "priority")
             if (resource, priority) in priorities:
-                raise ValueError(f"duplicate priority on {resource}")
+                raise PriorityConflict(f"duplicate priority on {resource}")
             priorities.add((resource, priority))
 
 

@@ -80,6 +80,10 @@ def _transfers(left, right):
         low = end + 1
 
 
+class DelayClassLimit(ValueError):
+    """The delay bands of this route exceed the comparison budget."""
+
+
 def delay_classes(stages, limit):
     """Partition a concrete route again whenever a clock or link changes."""
     bands, size = [], 1
@@ -88,7 +92,7 @@ def delay_classes(stages, limit):
         for interval in _transfers(left, right):
             options.append(interval)
             if len(options) * size > limit:
-                raise ValueError(f"more than {MAX_CANDIDATES} task chains, narrow the transfer ranges")
+                raise DelayClassLimit(f"more than {MAX_CANDIDATES} task chains, narrow the transfer ranges")
         size *= len(options)
         bands.append(options)
     for delays in product(*bands):

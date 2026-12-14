@@ -39,8 +39,9 @@ def _verdict(study):
     return "No proposal qualifies under this workload."
 
 
-def summary(study):
-    yield "  Resource scheduling  " + _verdict(study)
+def summary(study, *, search=False):
+    label = "Original job deadlines" if search and not study["scenarios"] else "Resource scheduling"
+    yield f"  {label}  " + _verdict(study)
     for name, row in _groups(study):
         bound = f'  worst {ms(row["worst_us"])} ms' if "worst_us" in row else ""
         yield f'    {name}  {_STATUS[row["state"]]}{bound}  {_issues(row, study)}'.rstrip()
@@ -164,7 +165,10 @@ def _test(test):
 
 def section(report):
     study = report["resources"]
-    yield ('<h2 id="resources">Can the tasks and messages meet their deadlines?</h2>'
+    title = "Can the tasks and messages meet their deadlines?"
+    if "synthesis" in report and not study["scenarios"]:
+        title = "Original job deadlines before the search"
+    yield (f'<h2 id="resources">{title}</h2>'
            f'<section><p class="meta"><b>{_verdict(study)}</b></p>')
     if "baseline" not in study:
         yield '</section>'
