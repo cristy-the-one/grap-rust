@@ -17,6 +17,10 @@ apart from a bounded number of faulty recordings. The synthetic examples
 use Python 3.11 or newer from the repository root. Choose fresh output
 directories. The CLI only requests or reads measurements.
 
+If a previously verified restart begins behaving differently,
+[track changes](learning-under-change.md) with its certificate and
+fresh trials from the same reference preparation.
+
 ## Try a flag that survives
 
 In the [flag profile](../examples/imperfect-resets/flag.json), each trial

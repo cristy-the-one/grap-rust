@@ -3,7 +3,6 @@
 from collections import defaultdict, deque
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from . import decision_cases, decision_files, investigation, investigation_review, recordings, report_files
 from . import identification, identification_files, identification_review
@@ -144,37 +143,31 @@ def resume(folder):
     log = read_json(folder / "journal.json")
     engine = identification if isinstance(log, dict) and log.get("format") == identification.FORMAT else investigation
     session = engine.replay(log)
-    optional = {"record.csv"}
-    if engine is identification:
-        optional.update(("controller.rs", "certificate.json"))
-    for name, value in _artifacts(session):
-        optional.discard(name)
-        with (folder / name).open("rb") as stream:
-            if stream.read(len(value) + 1) != value:
-                raise ValueError(f"{name} differs from replay")
-    for name in sorted(optional):
-        if (folder / name).exists():
-            raise ValueError(f"unexpected {name}")
+    check(folder, session)
     return session
 
 
+def check(folder, session):
+    optional = {"record.csv"}
+    if isinstance(session, identification.Session):
+        optional.update(("controller.rs", "certificate.json"))
+    report_files.check(folder, _artifacts(session), optional)
+
+
+def write_graph(folder, exporter, report, journal):
+    try:
+        import pygrap
+    except ImportError as exc:
+        raise ValueError("--graph needs pygrap from this checkout") from exc
+    index = exporter.record(pygrap.IndexedKnowledgeGraph(str(folder / "graph")), report, journal)
+    (folder / "graph-index.json").write_bytes(_json(index))
+
+
 def write(session, dest, graph=False):
-    if dest.exists():
-        raise ValueError("choose a fresh output directory")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=dest.parent) as temp:
-        folder = Path(temp) / "result"
-        folder.mkdir()
+    with report_files.snapshot(dest) as folder:
         for name, value in _artifacts(session):
             (folder / name).write_bytes(value)
         if graph:
-            try:
-                import pygrap
-            except ImportError as exc:
-                raise ValueError("--graph needs pygrap from this checkout") from exc
             from . import identification_graph, investigation_graph
             graph_export = identification_graph if isinstance(session, identification.Session) else investigation_graph
-            index = graph_export.record(pygrap.IndexedKnowledgeGraph(str(folder / "graph")),
-                                        session.report(), session.journal())
-            (folder / "graph-index.json").write_bytes(_json(index))
-        report_files.publish(folder, dest)
+            write_graph(folder, graph_export, session.report(), session.journal())

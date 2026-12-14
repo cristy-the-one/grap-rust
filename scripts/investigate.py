@@ -43,6 +43,8 @@ def main(argv=None):
                 unit = "state" if counts["states"] == 1 else "states"
                 print(f'Verified {counts["states"]} {unit} under a bound of {counts["max_states"]} '
                       f'using {counts["prefixes"]} measured prefixes.')
+                if "fault_limit" in counts and "effects" not in counts:
+                    print(f'Excluded runs  {len(counts["excluded_sources"])}  fault limit {counts["fault_limit"]}')
                 for key, effect in counts.get("effects", {}).items():
                     print(f'{key}  {effect}  excluded runs {len(counts["excluded_sources"])}  '
                           f'fault limit {counts["fault_limit"]}')

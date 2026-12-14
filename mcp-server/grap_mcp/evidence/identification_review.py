@@ -3,7 +3,7 @@
 from html import escape
 
 from .decision_review import _CSS
-from .identification_inputs import steps
+from .identification_inputs import fault_limit, steps
 from .review import _STYLE
 
 
@@ -120,11 +120,12 @@ def _next(report):
 
 
 def _scope(report, journal):
-    if "resets" not in journal["profile"]:
+    profile = journal["profile"]
+    limit = fault_limit(profile)
+    if limit is None:
         yield (f'<p>Scope · Exact readings, repeatable reset and deterministic behavior with at most '
                f'{_count(report["max_states"], "reachable state")}. Only the listed events and delays are covered.</p>')
         return
-    limit = journal["profile"]["resets"]["max_faults"]
     start = ("The starting state is uncontrolled. Matching trials cannot certify erasure." if report["max_states"] is None
              else f'The initial preparation is repeatable. State bound · {report["max_states"]}.')
     yield (f'<p>{start} At most {_count(limit, "faulty run")} across the study. '

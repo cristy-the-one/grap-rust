@@ -15,18 +15,26 @@ MAX_EVENTS = 2 * MAX_RUNS
 
 
 class Session:
-    def __init__(self, profile, initial=(), *, budget):
+    def __init__(self, profile, initial=(), *, budget, reserved_sources=()):
         self._profile = deepcopy(profile)
         identification_inputs.validate(self._profile)
         self._log = dict(format=FORMAT, profile=self._profile, initial=deepcopy(list(initial)),
                          budget=_money(budget), events=[])
         self._bound, self._budget = profile.get("max_states"), budget
         self._samples, self._sources, self._history = {}, set(), []
+        # A follow-up study may inherit acquisition IDs without their answers.
+        for source in reserved_sources:
+            identification_inputs.validate_source(source)
+            if source in self._sources or len(self._sources) >= MAX_STEPS + MAX_RUNS:
+                raise ValueError("duplicate or excessive reserved sources")
+            self._sources.add(source)
+        if self._sources:
+            self._log["reserved_sources"] = sorted(self._sources)
         self._evidence, self._free, self._probes = None, None, {}
         if self._bound is None:
             self._free = reset_sequences.FreeRuns(self._profile)
-        elif "resets" in profile:
-            self._evidence = reset_evidence.Evidence(profile["resets"]["max_faults"])
+        elif (limit := identification_inputs.fault_limit(profile)) is not None:
+            self._evidence = reset_evidence.Evidence(limit)
             self._samples = self._evidence.samples
         self._access, self._conflict = [()], None
         self._spent = self._steps = 0
@@ -72,6 +80,8 @@ class Session:
 
     def _choose(self):
         self._plan = plan = self._free.plan() if self._free else self._learn()
+        if "max_faults" in self._profile:
+            plan["max_faults"] = self._profile["max_faults"]
         if plan["state"] == "identified":
             plan["verification"] = identification_proof.verify(self.certificate())
         if plan["state"] != "waiting":
@@ -98,6 +108,8 @@ class Session:
                             reason="The only behavior within the bound disagrees with too many runs.")
             else:
                 plan["excluded_sources"] = rejected
+        if "resets" not in self._profile:
+            return
         plan["resets"] = reset_analysis.findings(self._profile, self._evidence, plan.get("model"))
         if plan["state"] == "waiting":
             trial = reset_analysis.probe(self._profile, self._evidence, plan, self._probes, self._budget - self._spent)
@@ -175,16 +187,20 @@ class Session:
         proof = dict(format=identification_proof.FORMAT, profile=dict(self._profile, max_states=self._bound),
                      runs=runs, **{k: self._plan[k] for k in ("access", "model", "distinctions")})
         if self._evidence:
-            proof.update(format=identification_proof.RESET_FORMAT, excluded_sources=self._plan["excluded_sources"])
+            kind = identification_proof.RESET_FORMAT if "resets" in self._profile else identification_proof.FAULT_FORMAT
+            proof.update(format=kind, excluded_sources=self._plan["excluded_sources"])
         return deepcopy(proof)
 
 
 def replay(log):
-    if (not isinstance(log, dict) or set(log) != {"format", "profile", "initial", "budget", "events"}
+    fields = {"format", "profile", "initial", "budget", "events"}
+    if (not isinstance(log, dict) or set(log) - {"reserved_sources"} != fields
+            or not isinstance(log.get("reserved_sources", []), list)
             or log["format"] != FORMAT or not isinstance(log["initial"], list)
             or not isinstance(log["events"], list) or len(log["events"]) > MAX_EVENTS):
         raise ValueError("invalid identification journal")
-    session = Session(log["profile"], log["initial"], budget=log["budget"])
+    session = Session(log["profile"], log["initial"], budget=log["budget"],
+                      reserved_sources=log.get("reserved_sources", ()))
     for event in log["events"]:
         if isinstance(event, dict) and set(event) == {"increase"}:
             session.extend(event["increase"])
