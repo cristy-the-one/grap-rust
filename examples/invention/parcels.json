@@ -1,0 +1,43 @@
+{
+  "question": "What sends a parcel to manual inspection?",
+  "cases": {
+    "reference": {
+      "inputs": {
+        "width_mm": 400,
+        "chilled": false,
+        "station": "east"
+      },
+      "cost": 6
+    },
+    "diverted": {
+      "inputs": {
+        "width_mm": 401,
+        "chilled": true,
+        "station": "west"
+      },
+      "cost": 6
+    },
+    "wide": {
+      "inputs": {
+        "width_mm": 401,
+        "chilled": false,
+        "station": "east"
+      },
+      "cost": 5
+    }
+  },
+  "checks": [
+    {
+      "base": "reference",
+      "edit": "wide",
+      "expect": "hold"
+    }
+  ],
+  "models": {
+    "normal": {
+      "reference": "auto",
+      "diverted": "auto",
+      "wide": "auto"
+    }
+  }
+}

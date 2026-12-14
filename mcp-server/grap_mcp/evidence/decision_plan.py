@@ -69,6 +69,88 @@ def solve(targets, tests, *, budget=MAX_WORK):
     return dict(state="optimal", worst_cost=worst, tree=render(full), work=work)
 
 
+def _experiments(tests, remaining):
+    """Keep the cheapest representative of each partition and initialize fault allowances."""
+    groups = {}
+    for key, (cost, answers) in tests.items():
+        masks = _partition(answers)
+        if len(masks) > 1:
+            signature = tuple(sorted(masks.values()))
+            option = cost, key, masks
+            if signature not in groups or option[:2] < groups[signature][:2]:
+                groups[signature] = option
+    probes = sorted(groups.values())
+    start = [0] * (max(remaining) + 1)
+    for i, left in enumerate(remaining):
+        start[left] |= 1 << i
+    return probes, tuple(start)
+
+
+def _branches(state, masks, labels):
+    for label in labels:
+        match = masks.get(label, 0)
+        child = tuple((current & match) | (more & ~match)
+                      for current, more in zip(state, (*state[1:], 0)))
+        if any(child):
+            yield label, child
+
+
+def affordable(targets, tests, remaining, labels, funds, *, budget=MAX_WORK):
+    """Minimize worst residual disagreement within a hard spending limit.
+
+    Compare pairs of completions with different targets. Each completion counts
+    once plus its remaining fault allowance, so corroboration can make progress
+    even when the first reading alone cannot eliminate any completion.
+    """
+    if len(targets) * (max(remaining) + 1) > 256:
+        return dict(state="limited", reason="Too many alternatives for an exact adaptive plan.")
+    partitions = tuple(_partition(tuple(row) for row in targets).values())
+    probes, start = _experiments(tests, remaining)
+    cache, work = {}, 0
+
+    def disagreement(state):
+        sizes = [sum((i + 1) * (group & layer).bit_count() for i, layer in enumerate(state))
+                 for group in partitions]
+        return (sum(sizes)**2 - sum(n*n for n in sizes)) // 2
+
+    def choose(state, left):
+        nonlocal work
+        if (state, left) in cache:
+            return cache[state, left]
+        work += len(partitions)
+        if work > budget:
+            raise _Limit
+        best = disagreement(state), 0, None
+        live = sum(state)
+        for cost, key, masks in probes:
+            if cost > left or not best[0]:
+                break
+            work += len(labels)
+            if work > budget:
+                raise _Limit
+            if any(live & mask == live for mask in masks.values()):
+                continue
+            worst = 0
+            for _, child in _branches(state, masks, labels):
+                worst = max(worst, choose(child, left - cost)[0])
+                if worst >= best[0]:
+                    break
+            if worst < best[0]:
+                best = worst, cost, key
+        cache[state, left] = best
+        return best
+
+    try:
+        worst, cost, key = choose(start, funds)
+    except _Limit:
+        return dict(state="limited", reason="Budgeted experiment search reached its work limit.")
+    if key is None:
+        return dict(state="budget" if probes else "inseparable",
+                    reason="No affordable measurement can reduce the remaining disagreement.")
+    return dict(state="partial", case=key, cost=cost, work=work,
+                partial=dict(before=disagreement(start), worst_remaining=worst))
+
+
 def solve_noisy(targets, tests, remaining, labels, *, budget=MAX_WORK):
     """Minimize worst total cost with repeatable tests and fresh, possibly faulty sources.
 
@@ -86,28 +168,8 @@ def solve_noisy(targets, tests, remaining, labels, *, budget=MAX_WORK):
 
     if len(targets) * (max(remaining) + 1) > 256:
         return dict(state="limited", reason="Too many alternatives for an exact adaptive plan.")
-    groups = {}
-    for key, (cost, answers) in tests.items():
-        masks = _partition(answers)
-        if len(masks) > 1:
-            signature = tuple(sorted(masks.values()))
-            option = cost, key, masks
-            if signature not in groups or option[:2] < groups[signature][:2]:
-                groups[signature] = option
-    probes = sorted(groups.values())
-    start = [0] * (max(remaining) + 1)
-    for i, left in enumerate(remaining):
-        start[left] |= 1 << i
-    start = tuple(start)
+    probes, start = _experiments(tests, remaining)
     policy, work = {}, 0
-
-    def branches(state, masks):
-        for label in labels:
-            match = masks.get(label, 0)
-            child = tuple((current & match) | (more & ~match)
-                          for current, more in zip(state, (*state[1:], 0)))
-            if any(child):
-                yield label, child
 
     def choose(state):
         nonlocal work
@@ -127,7 +189,7 @@ def solve_noisy(targets, tests, remaining, labels, *, budget=MAX_WORK):
             if any(live & mask == live for mask in masks.values()):
                 continue
             worst = cost
-            for _, child in branches(state, masks):
+            for _, child in _branches(state, masks, labels):
                 worst = max(worst, cost + choose(child))
                 if best and worst >= best[0]:
                     break
@@ -153,7 +215,7 @@ def solve_noisy(targets, tests, remaining, labels, *, budget=MAX_WORK):
         else:
             _, key, cost, masks = choice
             node.update(case=key, cost=cost,
-                        branches={label: export(child) for label, child in branches(state, masks)})
+                        branches={label: export(child) for label, child in _branches(state, masks, labels)})
         return index
 
     try:

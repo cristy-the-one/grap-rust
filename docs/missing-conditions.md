@@ -10,6 +10,10 @@ experiment and test its predictions on fresh readings. A proposal
 remains a hypothesis. The original conflict stays visible. All readings
 in this guide are synthetic.
 
+To let Grap choose and score one measurement at a time, run the
+[autonomous investigation](autonomous-investigation.md) on the same
+parcels. The walkthrough below shows how to inspect each step manually.
+
 When the inputs are timestamped recordings, try
 [discovering hidden variables](hidden-variables.md). Grap can reconstruct
 timing, event history and the latest sensor readings at each decision.
@@ -202,7 +206,9 @@ the proposal under exact readings.
   Grap can suggest changing one input on an observed case to break
   that correlation. Confirm the combination is feasible and check the
   required baseline prediction before adding the case. This suggestion
-  has no assumed cost and contributes no evidence.
+  has no assumed cost and contributes no evidence. With explicit costs
+  and model dependencies, the [investigation runner](experiment-invention.md)
+  can generate these combinations and ask for fresh measurements.
 - A search considers at most 64 distinct labels for exact questions,
   64 tied prediction tables and 1,024 tied rules. It has a default budget
   of 250,000 work units for predicates, candidate checks and scoring.

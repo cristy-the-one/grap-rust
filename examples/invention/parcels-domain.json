@@ -1,0 +1,16 @@
+{
+  "vary": {
+    "chilled": [
+      false,
+      true
+    ],
+    "station": [
+      "east",
+      "west"
+    ]
+  },
+  "project": {
+    "normal": []
+  },
+  "cost": 2
+}

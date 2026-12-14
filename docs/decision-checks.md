@@ -12,6 +12,8 @@ the actual release. All examples here are synthetic.
 The examples below use exact labels. For intervals, incomplete predictions,
 repeated measurements from fallible sources or several workload profiles,
 see [reasoning under uncertainty](uncertainty.md).
+For a budgeted sequence of measurements, see
+[autonomous investigation](autonomous-investigation.md).
 
 ## Try a decision with several explanations
 

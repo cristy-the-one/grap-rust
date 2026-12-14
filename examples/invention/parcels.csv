@@ -1,0 +1,4 @@
+case,input_sha256,answer,source
+reference,e7790ff17e1c65a2b97f4228432e89940623bfdf1a511fa97a404b363cbcb5f0,auto,Sample reference
+diverted,2f48d0e32de3e21f9d32aa1fa367a9b639b1e5b3d2785fc79601374c41e44c1e,manual,Sample diverted
+wide,a055d80f86206cc0afcc0fc17072fcc17c69a9ebd7b063d0c5734566c22bc5c0,auto,Sample wide

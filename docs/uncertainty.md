@@ -11,6 +11,10 @@ the line. Verification relies on measurements of the cases under test.
 Both can allow bad sources and uncertain readings. The examples on this
 page are synthetic.
 
+The [autonomous investigation](autonomous-investigation.md#verify-a-prediction-with-independent-sources)
+can step through these queue readings one at a time and decide when
+to move from a bench prediction to a direct test on the line.
+
 ## Try the queue example
 
 Use Python 3.11 or newer from the repository root. The [queue question](../examples/decision-checks/queue.json)
