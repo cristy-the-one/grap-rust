@@ -195,6 +195,11 @@ return a hit for `alpha` instead.
 The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
 including ranking changes and the limits of sharded text scoring.
 
+**Check whether an answer changes for the right reason.** A
+[paired experiment](docs/geometric-reasoner-review.md#what-the-method-caught-in-grap)
+detects a missing retrieval filter even when all original queries pass.
+The same test method detects a scheduling rule that ignores preemption.
+
 **Check execution evidence** with the [evidence guide](docs/evidence.md).
 Trace one requirement through test definitions to CI results, compare cached
 and executed runs, or inspect a signal across separate AUTOSAR configurations.
