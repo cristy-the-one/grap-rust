@@ -10,17 +10,23 @@ reachable states. It proposes one run from reset at a time. When it
 finishes, you can independently check the learned transition table
 against the measurements and the state bound.
 
-This workflow assumes a repeatable reset, exact observations and a
+This workflow assumes a repeatable reset, exact observations by default and a
 deterministic response to every sequence of the listed inputs. Use only a
 menu whose inputs can be combined in any order. If a sequence can be
 invalid, include the actual rejection response when it is observable.
 For irregular timestamps or missing context, see [trace learning](learn-traces.md)
 and [hidden variables](hidden-variables.md).
 
-If a restart might leave state behind, [test the restart itself](imperfect-resets.md).
-The optional `resets` profile also allows a bounded number of faulty
-recordings. With an uncontrolled starting state, Grap looks for direct
-evidence of retention and withholds the controller certificate.
+To allow faulty measurements, add `"max_faults": 1` to the profile.
+Choose 0 to 3 faulty runs across the study. Grap requires more than
+that many independent sources agreeing through each prefix used in
+the proof. With a [restart experiment](imperfect-resets.md), set the
+allowance inside `resets` only. With an uncontrolled starting state,
+Grap looks for direct evidence of retention and withholds the controller
+certificate.
+
+Once you have a certificate, [track changes](learning-under-change.md)
+by comparing its predictions with later recordings in acquisition order.
 
 ## Find the retry rule
 
@@ -136,8 +142,9 @@ The independent [checker](../mcp-server/grap_mcp/evidence/identification_proof.p
 uses only the certificate. For a table with *n* states and a declared
 bound *m*, it checks the following facts.
 
-1. Replaying all measured runs gives the recorded output at every step.
-   The listed routes reach the stated table entries.
+1. Replaying the table identifies every disagreeing run. Their count
+   must fit the fault allowance. The listed routes reach the stated
+   table entries with enough supporting acquisitions.
 2. Every pair of entries has a common measured continuation giving
    different outputs. At least *n* distinct states are necessary.
 3. Starting from those *n* routes, every additional reachable state

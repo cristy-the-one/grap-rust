@@ -7,6 +7,7 @@ from . import identification_inputs as contract
 
 FORMAT = "grap-identification-proof-v1"
 RESET_FORMAT = "grap-reset-proof-v1"
+FAULT_FORMAT = "grap-fault-proof-v1"
 
 
 def _require(ok, reason):
@@ -78,11 +79,12 @@ def verify(certificate):
     profile, rows = certificate["profile"], certificate["model"]
     contract.validate(profile)
     _require("max_states" in profile, "a model needs a repeatable starting state")
-    if "resets" in profile:
+    limit = contract.fault_limit(profile)
+    expected = FORMAT
+    if limit is not None:
         fields.add("excluded_sources")
-    expected = RESET_FORMAT if "resets" in profile else FORMAT
+        expected = RESET_FORMAT if "resets" in profile else FAULT_FORMAT
     _require(set(certificate) == fields and certificate["format"] == expected, "unknown certificate format")
-    limit = profile.get("resets", {}).get("max_faults", 0)
     bound, menu = profile["max_states"], profile["inputs"]
     _require(isinstance(rows, list) and 1 <= len(rows) <= bound, "state count")
     for row in rows:
@@ -90,7 +92,7 @@ def verify(certificate):
         for edge in row.values():
             _require(isinstance(edge, dict) and set(edge) == {"output", "to"} and type(edge["to"]) is int
                      and 0 <= edge["to"] < len(rows) and type(edge["output"]) is int, "invalid transition")
-    labels, refs, excluded = _replay(certificate["runs"], menu, rows, limit)
+    labels, refs, excluded = _replay(certificate["runs"], menu, rows, limit or 0)
     _require(certificate.get("excluded_sources", []) == excluded, "exclusions disagree with replay")
     _require(isinstance(certificate["access"], list) and len(certificate["access"]) == len(rows), "state access")
     access = [_word(p, menu) for p in certificate["access"]]
@@ -119,10 +121,12 @@ def verify(certificate):
         frontier = following - checked
     result = dict(states=len(rows), max_states=bound, pairs=len(pairs), prefixes=len(refs),
                   transitions=transitions, signatures=signatures)
+    if limit is not None:
+        result.update(fault_limit=limit, excluded_sources=excluded)
     if "resets" in profile:
         effects = {}
         for key in profile["resets"]["test"]:
             image = {row[key]["to"] for row in rows}
             effects[key] = "retains" if len(image) > 1 else "restores" if image == {0} else "reinitializes"
-        result.update(fault_limit=limit, excluded_sources=excluded, effects=effects)
+        result["effects"] = effects
     return result

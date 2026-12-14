@@ -8,9 +8,18 @@ MAX_LENGTH = 64
 MAX_STEPS = 8192
 
 
+def fault_limit(profile):
+    return profile.get("resets", profile).get("max_faults")
+
+
 def validate(profile):
-    if not isinstance(profile, dict) or set(profile) - {"resets", "max_states"} != {"question", "inputs", "reset_cost"}:
+    optional = {"resets", "max_states", "max_faults"}
+    if not isinstance(profile, dict) or set(profile) - optional != {"question", "inputs", "reset_cost"}:
         raise ValueError("identification needs question, inputs and reset_cost")
+    if "max_faults" in profile:
+        if "resets" in profile:
+            raise ValueError("with restart tests declare max_faults only inside resets")
+        recordings._integer(profile["max_faults"], 0, 3, "max_faults")
     decision_cases._text(profile["question"], "question", 1024)
     recordings._integer(profile["reset_cost"], 0, 10**9, "reset_cost")
     menu = profile["inputs"]
@@ -57,8 +66,12 @@ def steps(menu, inputs):
     return steps
 
 
-def validate_run(menu, inputs, outputs, source):
+def validate_source(source):
     decision_cases._text(source, "source")
+
+
+def validate_run(menu, inputs, outputs, source):
+    validate_source(source)
     if (not isinstance(inputs, list) or not 1 <= len(inputs) <= MAX_LENGTH
             or not all(isinstance(k, str) and k in menu for k in inputs)):
         raise ValueError("each run needs 1 to 64 declared inputs")

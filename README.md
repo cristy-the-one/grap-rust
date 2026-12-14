@@ -18,6 +18,7 @@ to embed the graph. For an engineering question, choose the evidence you have.
 | Timed measurements | Which inputs, hidden conditions or tasks explain a response? | [Learn from recordings](#learn-from-recordings) |
 | A candidate design | Which changes meet the deadline under load? | [Compare schedules](#compare-schedules) |
 | Competing explanations | Which measurement would change the decision? | [Plan experiments](#plan-experiments) |
+| A verified controller and new runs | Did behavior change, and when? | [Track changes](docs/learning-under-change.md) |
 
 ## Trace search results
 
@@ -271,6 +272,12 @@ compare the same follow-up after different histories, allow for faulty
 recordings and find a low-cost way back to the initial state. If there
 is no reliable way to initialize the system, it can look for a
 counterexample inside continuous recordings.
+
+**Find [when behavior changed](docs/learning-under-change.md).** Compare
+new measurements with a verified controller. A missed prediction can
+expose a gap in the original model. If the same timed inputs now require
+different answers, Grap locates the possible changes and starts a new
+study using the runs that all the simplest explanations put together.
 
 **Check whether an answer changes for the right reason** with the
 [decision review](docs/decision-checks.md). Compare one input at a time,

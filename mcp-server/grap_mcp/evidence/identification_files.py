@@ -7,11 +7,15 @@ from io import StringIO
 from . import identification, identification_inputs, recordings
 
 
-def _runs(profile, paths):
+def _runs(profile, paths, *, ordered=False):
     if not paths:
         return
     symbols = identification_inputs.validate(profile)
+    last_line = {}
     for run in recordings.read(paths)["runs"]:
+        if ordered and run["steps"][0]["line"] <= last_line.get(run["source"], 0):
+            raise ValueError("chronological recordings require one contiguous block per run")
+        last_line[run["source"]] = run["steps"][-1]["line"]
         inputs, outputs, last = [], [], 0
         for step in run["steps"]:
             symbol = step["event"], step["us"] - last
