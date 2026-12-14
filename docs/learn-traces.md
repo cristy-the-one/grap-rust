@@ -110,9 +110,11 @@ A second `#` plus a flags nibble introduces a CAN FD payload.
 
 The reader counts unrelated data frames. It rejects unmapped event
 bytes, incomplete samples, missing resets and backward timestamps on
-the selected frames. It cannot infer request and response pairings
-on separate IDs, decode arbitrary DBC signals or infer an event from
-a missing message. Convert those sources to explicit rows first.
+the selected frames. For signals on separate IDs, use
+[asynchronous signal analysis](signal-delays.md) with a DBC and
+predicate profile. That mode compares delayed signal levels without
+assigning responses to individual requests. For the controller learner,
+provide explicit input and output pairs.
 
 ## Reproduce and inspect the evidence
 

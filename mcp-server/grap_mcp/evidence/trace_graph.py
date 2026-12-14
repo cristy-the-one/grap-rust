@@ -58,3 +58,62 @@ def record(graph, report):
                 support(node, ref, "observed_at")
     graph.save()
     return index
+
+
+def record_signals(graph, report):
+    """Connect timing evidence to DBC definitions and capture rows, without a causal edge."""
+    data, samples = report["recordings"], {}
+    config = data["config"]
+    index = dict(sources={}, signals={}, rules={}, experiments={})
+    dbc = graph.add_node(data["dbc"]["sha256"], "CanDatabase")
+    for alias, spec in config["signals"].items():
+        node = index["signals"][alias] = graph.add_node(spec["signal"], "DbcSignal")
+        graph.add_edge(dbc, node, 1.0, dict(role="defines", identifier=spec["identifier"],
+                                             alias=alias, op=spec["op"], value=spec["value"]))
+    for source in data["sources"]:
+        index["sources"][source["id"]] = graph.add_node(source["sha256"], "Recording")
+    for run in data["runs"]:
+        capture = index["sources"][run["source"]]
+        node = graph.add_node(run["id"], "RecordedRun")
+        graph.add_edge(capture, node, 1.0, dict(role="contains", split=run["split"]))
+        for alias, rows in run["samples"].items():
+            for row in rows:
+                name = f'{run["id"]} / line {row["line"]} / {alias}'
+                sample = samples[run["id"], row["line"], alias] = graph.add_node(name, "SignalSample")
+                graph.add_edge(node, sample, 1.0, dict(role="observed", us=str(row["us"]), line=row["line"]))
+                graph.add_edge(sample, index["signals"][alias], 1.0,
+                               dict(role="decoded_as", raw=str(row["raw"]), level=str(row["level"])))
+
+    for rule in report["rules"]:
+        key = rule["id"]
+        node = index["rules"][key] = graph.add_node(rule["expression"], "SignalHypothesis")
+        for alias in rule["inputs"]:
+            graph.add_edge(node, index["signals"][alias], 1.0, dict(role="uses_input"))
+        graph.add_edge(node, index["signals"]["response"], 1.0, dict(role="models_output"))
+        for stage in ("fit", "holdout"):
+            score = report.get(stage, {}).get("scores", {}).get(key)
+            if score is None:
+                continue
+            for i, row in enumerate([*score["counterexamples"], *score.get("replay", {}).get("examples", [])]):
+                role = "contradicted_by" if "excluded_us" in row else "supported_by"
+                edge = dict(role=role, split=stage, delay_us=str(row["delay_us"]), prediction=row["predicted"])
+                if role == "contradicted_by":
+                    edge.update(low_us=str(row["excluded_us"][0]), high_us=str(row["excluded_us"][1]))
+                witness = graph.add_node(f"{key} / {stage} / {i}", "DelayComparison")
+                graph.add_edge(node, witness, 1.0, edge)
+                observed = samples[row["run"], row["line"], "response"]
+                graph.add_edge(witness, observed, 1.0, dict(role="observed_at", value=row["observed"]))
+                for ref in row["inputs"]:
+                    for line in ref["lines"]:
+                        before = samples[row["run"], line, ref["signal"]]
+                        graph.add_edge(witness, before, 1.0, dict(role="uses_sample", known=ref["level"] is not None))
+
+    for trial in report["experiments"]:
+        node = index["experiments"][trial["id"]] = graph.add_node(trial["id"], "SignalExperiment")
+        for key, value in trial["predicted"].items():
+            graph.add_edge(index["rules"][key], node, 1.0, dict(role="predicts", value=value))
+        for ref in report.get("holdout", {}).get("observations", {}).get(trial["id"], []):
+            observed = samples[ref["run"], ref["line"], "response"]
+            graph.add_edge(node, observed, 1.0, dict(role="observed_at", value=ref["observed"]))
+    graph.save()
+    return index

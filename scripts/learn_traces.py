@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Infer finite controllers from reset-delimited recordings and test on separate runs."""
+"""Learn controllers or compare delayed DBC signal rules on separate recordings."""
 
 import argparse
 import csv
@@ -12,6 +12,10 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-server"))
 
 from grap_mcp.evidence import recordings, state_rust, trace_learning, trace_review  # noqa: E402
+
+
+def _signals(report):
+    return report["format"] == "grap-signal-delays-v1"
 
 
 def _experiments(data, *, blind=False):
@@ -37,6 +41,13 @@ def _json(data):
 
 def _artifacts(report):
     yield "report.json", _json(report)
+    if _signals(report):
+        from grap_mcp.evidence import signal_review
+        yield "review.html", signal_review.render(report)
+        if report["experiments"]:
+            yield "experiments.csv", signal_review.experiments_csv(report)
+            yield "record.csv", signal_review.experiments_csv(report, blind=True)
+        return
     yield "review.html", trace_review.render(report)
     fit = report["fit"]
     if fit["candidates"]:
@@ -63,7 +74,8 @@ def _write(report, dest, graph):
         for name, value in _artifacts(report):
             (folder / name).write_bytes(value.encode())
         if graph:
-            index = trace_graph.record(pygrap.IndexedKnowledgeGraph(str(folder / "graph")), report)
+            record = trace_graph.record_signals if _signals(report) else trace_graph.record
+            index = record(pygrap.IndexedKnowledgeGraph(str(folder / "graph")), report)
             (folder / "graph-index.json").write_bytes(_json(index).encode())
         folder.rename(dest)
 
@@ -82,6 +94,11 @@ def _check(report, dest):
 
 
 def _summary(report, dest):
+    if _signals(report):
+        from grap_mcp.evidence import signal_review
+        print(signal_review.summary(report))
+        print(f'Review  {dest / "review.html"}')
+        return
     print(trace_review.title(report))
     fit, stats = report["fit"], report["training"]
     print(f'  Training  {stats["runs"]} runs  {stats["samples"]} observations  {stats["new_prefixes"]} prefixes')
@@ -113,8 +130,10 @@ def main(argv=None):
     parser.add_argument("training", nargs="+", type=Path, help="training CSV, JSONL or mapped candump files")
     parser.add_argument("--holdout", action="append", type=Path, default=[], help="test-only file, repeatable")
     parser.add_argument("--can-map", type=Path, help="reset and sample frame definitions for candump")
-    parser.add_argument("--limit", type=int, default=8, help="maximum shortlisted controllers (1-8)")
-    parser.add_argument("--depth", type=int, default=5, help="maximum events in a proposed experiment (1-8)")
+    parser.add_argument("--dbc", type=Path, help="CAN database for asynchronous signal comparisons")
+    parser.add_argument("--signals", type=Path, help="input predicates, response and delay window for --dbc")
+    parser.add_argument("--limit", type=int, help="maximum shortlisted controllers (1-8, default 8)")
+    parser.add_argument("--depth", type=int, help="maximum events in a proposed experiment (1-8, default 5)")
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("--out", type=Path, help="write a fresh report directory")
     output.add_argument("--check", type=Path, help="recompute an existing report and text exports")
@@ -122,17 +141,29 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.check and args.graph:
         parser.error("--graph needs --out")
+    if bool(args.dbc) != bool(args.signals):
+        parser.error("use --dbc and --signals together")
+    if args.dbc and (args.can_map or args.limit is not None or args.depth is not None):
+        parser.error("--can-map, --depth and --limit apply only to paired recordings")
     try:
-        data = recordings.read(args.training, args.holdout, args.can_map)
-        report = trace_learning.learn(data, limit=args.limit, depth=args.depth)
+        if args.dbc:
+            from grap_mcp.evidence import signal_capture, signal_delays
+            data = signal_capture.read(args.training, args.holdout, args.dbc, args.signals)
+            report = signal_delays.analyze(data)
+        else:
+            data = recordings.read(args.training, args.holdout, args.can_map)
+            report = trace_learning.learn(data, limit=8 if args.limit is None else args.limit,
+                                          depth=5 if args.depth is None else args.depth)
         if args.check:
             _check(report, args.check)
         else:
             _write(report, args.out, args.graph)
         _summary(report, args.out or args.check)
-    except (OSError, ValueError, RecursionError, RuntimeError) as exc:
+    except ImportError as exc:
+        parser.error(f"{exc}. DBC decoding needs the project's cantools dependency.")
+    except (OSError, ValueError, RecursionError, RuntimeError, ArithmeticError) as exc:
         parser.error(str(exc))
-    return 0 if report["state"] in ("learned", "matched", "repeated") else 1
+    return 0 if report["state"] in ("learned", "matched", "repeated", "single", "ambiguous") else 1
 
 
 if __name__ == "__main__":

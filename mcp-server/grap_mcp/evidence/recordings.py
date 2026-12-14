@@ -104,12 +104,8 @@ def _mapping(raw):
     return config
 
 
-def _can(lines, mapping, meta):
-    """A sample frame carries both the event and response. Never guess a pairing."""
-    origin = previous = None
-    samples = run = 0
-    meta["ignored_frames"] = 0
-    meta["resets"] = []
+def frames(lines):
+    """Yield physical lines and integer timestamps before applying any signal profile."""
     for line, text in lines:
         frame = _FRAME.fullmatch(text.strip())
         if not frame:
@@ -121,10 +117,20 @@ def _can(lines, mapping, meta):
             raise ValueError(f"line {line}: {exc}") from exc
         if len(data) % 2 or len(data) > (128 if fd else 16):
             raise ValueError(f"line {line}: invalid CAN payload length")
+        timestamp = int(seconds) * 1_000_000 + int(fraction.ljust(6, "0"))
+        yield line, timestamp, channel, identifier, bool(fd), bytes.fromhex(data)
+
+
+def _can(lines, mapping, meta):
+    """A sample frame carries both the event and response. Never guess a pairing."""
+    origin = previous = None
+    samples = run = 0
+    meta["ignored_frames"] = 0
+    meta["resets"] = []
+    for line, timestamp, channel, identifier, _, payload in frames(lines):
         if channel != mapping["channel"] or identifier not in (mapping["sample_id"], mapping["reset_id"]):
             meta["ignored_frames"] += 1
             continue
-        timestamp = int(seconds) * 1_000_000 + int(fraction.ljust(6, "0"))
         if previous is not None and timestamp < previous:
             raise ValueError(f"line {line}: CAN clock moved backwards")
         previous = timestamp
@@ -138,7 +144,6 @@ def _can(lines, mapping, meta):
             continue
         if origin is None:
             raise ValueError(f"line {line}: sample before first reset")
-        payload = bytes.fromhex(data)
         if max(mapping["event_byte"], mapping["output_byte"]) >= len(payload):
             raise ValueError(f"line {line}: missing sample byte")
         code = f'{payload[mapping["event_byte"]]:02X}'
@@ -153,61 +158,75 @@ def _can(lines, mapping, meta):
         raise ValueError("empty CAN run after final reset")
 
 
-def read(training, holdout=(), can_map=None):
-    """File-local run IDs prevent accidental concatenation across captures."""
-    if not training or len(training) + len(holdout) > 64:
-        raise ValueError("provide training recordings and at most 64 files in total")
-    sources, runs, seen = [], [], {}
-    size = total = 0
+class CaptureFiles:
+    """Apply one byte budget across metadata and both splits."""
 
-    def load(path, key):
-        nonlocal size
+    def __init__(self):
+        self.size = 0
+
+    def load(self, path, key):
         path = Path(path)
         with path.open("rb") as stream:
-            raw = stream.read(MAX_BYTES - size + 1)
-        size += len(raw)
-        if size > MAX_BYTES:
+            raw = stream.read(MAX_BYTES - self.size + 1)
+        self.size += len(raw)
+        if self.size > MAX_BYTES:
             raise ValueError(f"recordings exceed {MAX_BYTES} bytes")
         return raw, dict(id=key, name=path.name, bytes=len(raw), sha256=sha256(raw).hexdigest())
 
+    def captures(self, training, holdout):
+        if not training or len(training) + len(holdout) > 64:
+            raise ValueError("provide training recordings and at most 64 files in total")
+        seen = {}
+        for split, files in (("train", training), ("holdout", holdout)):
+            for i, path in enumerate(files, 1):
+                key = split[0].upper() + str(i)
+                raw, meta = self.load(path, key)
+                digest = meta["sha256"]
+                if digest in seen:
+                    raise ValueError(f"{key} duplicates {seen[digest]} byte for byte")
+                seen[digest] = key
+                yield Path(path), raw, dict(meta, split=split)
+
+
+def read(training, holdout=(), can_map=None):
+    """File-local run IDs prevent accidental concatenation across captures."""
+    files = CaptureFiles()
+    sources, runs = [], []
+    total = 0
     profile = None
     if can_map is not None:
-        raw, profile = load(can_map, "map")
+        raw, profile = files.load(can_map, "map")
         profile["config"] = _mapping(raw)
     used = False
-    for split, files in (("train", training), ("holdout", holdout)):
-        for i, path in enumerate(files, 1):
-            raw, meta = load(path, split[0].upper() + str(i))
-            key = meta["id"]
-            digest = meta["sha256"]
-            if digest in seen:
-                raise ValueError(f"{key} duplicates {seen[digest]} byte for byte")
-            seen[digest] = key
-            kind = Path(path).suffix.lower()[1:]
-            groups = defaultdict(list)
-            try:
-                if kind in ("csv", "jsonl"):
-                    samples = _tabular(_lines(raw), kind)
-                elif kind in ("log", "candump") and profile:
-                    used = True
-                    samples = _can(_lines(raw), profile["config"], meta)
-                else:
-                    raise ValueError("use .csv, .jsonl, or a .log/.candump file with --can-map")
-                for run, line, us, event, value in samples:
-                    steps = groups[run]
-                    if us > MAX_US or (steps and steps[-1]["us"] > us):
-                        raise ValueError(f"line {line}: clock moved backwards or overflowed in run {run}")
-                    total += 1
-                    if total > MAX_SAMPLES:
-                        raise ValueError(f"more than {MAX_SAMPLES} observations")
-                    steps.append(dict(line=line, event=event, us=us, output=value))
-                if not groups:
-                    raise ValueError("no observations")
-            except (ValueError, RecursionError) as exc:
-                raise ValueError(f"{path}: {exc}") from exc
-            sources.append(dict(meta, split=split, runs=len(groups), samples=sum(map(len, groups.values()))))
-            runs.extend(dict(id=f"{key}/{name}", source=key, split=split, steps=steps)
-                        for name, steps in groups.items())
+    for path, raw, meta in files.captures(training, holdout):
+        # Preserve the v1 report's field order for byte-exact replay. CAN
+        # metadata (ignored frames and resets) originally preceded split.
+        key, split = meta["id"], meta.pop("split")
+        kind = path.suffix.lower()[1:]
+        groups = defaultdict(list)
+        try:
+            if kind in ("csv", "jsonl"):
+                samples = _tabular(_lines(raw), kind)
+            elif kind in ("log", "candump") and profile:
+                used = True
+                samples = _can(_lines(raw), profile["config"], meta)
+            else:
+                raise ValueError("use .csv, .jsonl, or a .log/.candump file with --can-map")
+            for run, line, us, event, value in samples:
+                steps = groups[run]
+                if us > MAX_US or (steps and steps[-1]["us"] > us):
+                    raise ValueError(f"line {line}: clock moved backwards or overflowed in run {run}")
+                total += 1
+                if total > MAX_SAMPLES:
+                    raise ValueError(f"more than {MAX_SAMPLES} observations")
+                steps.append(dict(line=line, event=event, us=us, output=value))
+            if not groups:
+                raise ValueError("no observations")
+        except (ValueError, RecursionError) as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+        sources.append(dict(meta, split=split, runs=len(groups), samples=sum(map(len, groups.values()))))
+        runs.extend(dict(id=f"{key}/{name}", source=key, split=split, steps=steps)
+                    for name, steps in groups.items())
     if profile and not used:
         raise ValueError("--can-map needs a .log or .candump recording")
     return dict(sources=sources, can_map=profile, runs=runs)

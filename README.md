@@ -141,6 +141,13 @@ sees the held-out CAN capture. Inspect the two frames that select
 50,000 µs, export the Rust controllers, or trace a contradictory
 observation back to the original rows. The core workflow needs only Python.
 
+**Compare signals carried by different CAN messages** with
+[asynchronous signal analysis](docs/signal-delays.md). Ambient light
+and lamp status initially agree, leaving four possible rules for display
+night mode. Grap proposes two experiments, checks the held-out frames
+and shows which samples constrain the delay. A missing frame can leave
+an explanation unresolved.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.
