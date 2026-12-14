@@ -485,7 +485,7 @@ def assign_ids(units: list[Unit], prefix: str, id_map: dict | None) -> dict:
     Map entry: ``{id: {"section", "hash", "text", "retired"}}``. ``text`` is
     the normalised wording, kept so that an edited item can be recognised.
     """
-    entries: dict[str, dict] = dict((id_map or {}).get("ids", {}))
+    entries = {uid: entry.copy() for uid, entry in (id_map or {}).get("ids", {}).items()}
     by_hash: dict[str, list[str]] = {}
     for uid, entry in entries.items():
         if not entry.get("retired"):
@@ -520,11 +520,12 @@ def assign_ids(units: list[Unit], prefix: str, id_map: dict | None) -> dict:
             counts["changed"] += 1
 
     highest: dict[str, int] = {}
-    for uid, entry in entries.items():
-        tail = uid.rsplit("-", 1)[-1]
-        if tail.isdigit():
-            sec = entry.get("section", "0")
-            highest[sec] = max(highest.get(sec, 0), int(tail))
+    # A move updates the section used for fuzzy matching. Allocation always
+    # reserves the number in the original id, even after a move or retirement.
+    for uid in entries:
+        section, _, tail = uid.removeprefix(prefix + "-").rpartition("-")
+        if section and tail.isdigit():
+            highest[section] = max(highest.get(section, 0), int(tail))
     for unit in units:
         if unit.uid:
             continue

@@ -148,6 +148,24 @@ class Identifiers(unittest.TestCase):
         third = _units(edited + "\n| 0x122 | LMP\\_NEW | 10 ms |\n", id_map=second["ids"]["map"])
         self.assertNotIn(retired, [u.uid for u in third["units"]])
 
+    def test_section_move_reserves_the_original_id_even_after_retirement(self) -> None:
+        first = _units("## 1. Start\n\nThe lamp shall turn off.")
+        before = first["ids"]["map"]
+        moved = _units(
+            "## 1. Start\n\nRead the bus.\n\n## 2. End\n\nThe lamp shall turn off.",
+            id_map=before,
+        )
+        self.assertEqual([u.uid for u in moved["units"]], ["LMP-1-02", "LMP-1-01"])
+        self.assertEqual(before["ids"]["LMP-1-01"]["section"], "1")
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "moved.reqif"
+            out.write_text(moved["reqif"], encoding="utf-8")
+            self.assertEqual([i.item_id for i in read_reqif(out)], ["LMP-1-02", "LMP-1-01"])
+        retired = _units("## 1. Start\n\nRead the bus.", id_map=moved["ids"]["map"])
+        self.assertTrue(retired["ids"]["map"]["ids"]["LMP-1-01"]["retired"])
+        added = _units("## 1. Start\n\nRead the bus.\n\nTest again.", id_map=retired["ids"]["map"])
+        self.assertEqual([u.uid for u in added["units"]], ["LMP-1-02", "LMP-1-03"])
+
     def test_rerun_without_changes_keeps_everything(self) -> None:
         first = _units(MARKDOWN)
         second = _units(MARKDOWN, id_map=first["ids"]["map"])
