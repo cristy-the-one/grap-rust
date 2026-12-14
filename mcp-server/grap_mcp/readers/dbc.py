@@ -25,6 +25,28 @@ _INDEPENDENT_MESSAGE = re.compile(
 )
 
 
+def parse_dbc(data: bytes) -> CanDatabase:
+    """Parse the same byte snapshot that supplies the evidence digest."""
+    if _INDEPENDENT_MESSAGE.search(data):
+        raise ParseError(
+            "DBC reader cannot parse VECTOR__INDEPENDENT_SIG_MSG "
+            "without dropping its signals"
+        )
+
+    # sort_signals=None keeps SG_ lines in file order. The default sorts
+    # by start bit, so identical bytes would not keep source order.
+    loaded = cantools.database.load_string(
+        data.decode("cp1252", errors="replace"),
+        database_format="dbc",
+        prune_choices=False,
+        strict=True,
+        sort_signals=None,
+    )
+    if not isinstance(loaded, CanDatabase):
+        raise ParseError("expected a CAN database")
+    return loaded
+
+
 def read_dbc(path: str | Path, corpus_root: str | Path | None = None) -> list[SourceItem]:
     """Read `path` into message and signal items, in file order.
 
@@ -35,23 +57,7 @@ def read_dbc(path: str | Path, corpus_root: str | Path | None = None) -> list[So
     """
     file_path = Path(path)
     data = file_path.read_bytes()
-    if _INDEPENDENT_MESSAGE.search(data):
-        raise ParseError(
-            "DBC reader cannot parse VECTOR__INDEPENDENT_SIG_MSG "
-            "without dropping its signals"
-        )
-
-    # sort_signals=None keeps SG_ lines in file order. The default sorts
-    # by start bit, so identical bytes would not keep source order.
-    loaded = cantools.database.load_file(
-        file_path,
-        database_format="dbc",
-        prune_choices=False,
-        strict=True,
-        sort_signals=None,
-    )
-    if not isinstance(loaded, CanDatabase):
-        raise ParseError(f"DBC reader cannot parse {file_path}")
+    loaded = parse_dbc(data)
 
     source_id = file_path.stem
     release = loaded.version or None

@@ -1,0 +1,10 @@
+{
+  "channel": "can0",
+  "reset_id": "700",
+  "delay_us": [0, 30000],
+  "inputs": {
+    "dark": {"signal": "Environment.AmbientLux", "op": "le", "value": 50, "max_gap_us": 10000},
+    "lamps": {"signal": "Lighting.Lamps", "op": "eq", "value": 1, "max_gap_us": 10000}
+  },
+  "output": {"signal": "Display.Night", "op": "eq", "value": 1, "max_gap_us": 10000}
+}
