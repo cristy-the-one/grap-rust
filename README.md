@@ -260,6 +260,12 @@ it can change and the cost of each trial. Try separating temperature
 from station in a parcel sorter or locating a cache hit turning into
 a miss between 42 and 43 ms.
 
+**Learn [what a system remembers](docs/active-identification.md).**
+Start with the inputs you can send after reset. Grap chooses sequences
+to try and finds histories that change the next response. The queue
+example uncovers a two-retry rule and exports a Rust controller with
+a certificate that states exactly which assumptions it needs.
+
 **Check whether an answer changes for the right reason** with the
 [decision review](docs/decision-checks.md). Compare one input at a time,
 find the conditions that reverse a result and choose the least costly

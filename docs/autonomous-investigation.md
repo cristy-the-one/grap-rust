@@ -15,6 +15,9 @@ a requirement. Every round has a receipt in a replayable journal.
 When the listed cases leave two explanations tied, use
 [`--invent`](experiment-invention.md) to let Grap design a new
 combination or narrow an interval with different measured answers.
+When the same input behaves differently after earlier events, start
+an [identification study](active-identification.md) with `--identify`.
+It learns how the response depends on a sequence of timed inputs.
 
 ## Run five experiments
 

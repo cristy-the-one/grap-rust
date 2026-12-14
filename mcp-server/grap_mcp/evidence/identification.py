@@ -1,0 +1,155 @@
+"""An active, reset-based identification session with measured state distinctions."""
+
+from copy import deepcopy
+
+from . import identification_inputs, identification_proof, identification_search, recordings
+from .identification_inputs import MAX_STATES, MAX_STEPS
+from .identification_search import predict as predict
+from .investigation import _digest, _money
+
+
+FORMAT = "grap-identification-v1"
+MAX_RUNS = 256
+MAX_EVENTS = 2 * MAX_RUNS
+
+
+class Session:
+    def __init__(self, profile, initial=(), *, budget):
+        self._profile = deepcopy(profile)
+        identification_inputs.validate(self._profile)
+        self._log = dict(format=FORMAT, profile=self._profile, initial=deepcopy(list(initial)),
+                         budget=_money(budget), events=[])
+        self._bound, self._budget = profile["max_states"], budget
+        self._samples, self._sources, self._history = {}, set(), []
+        self._access, self._conflict = [()], None
+        self._spent = self._steps = 0
+        for row in self._log["initial"]:
+            if not isinstance(row, dict) or set(row) != {"inputs", "outputs", "source"}:
+                raise ValueError("each reset run needs inputs, outputs and source")
+            self._observe(**row)
+        self._digest = _digest(self._log)
+        self._choose()
+
+    def _observe(self, inputs, outputs, source):
+        identification_inputs.validate_run(self._profile["inputs"], inputs, outputs, source)
+        if source in self._sources:
+            raise ValueError("each run needs a fresh source")
+        if self._steps + len(inputs) > MAX_STEPS:
+            raise ValueError("too many recorded steps")
+        self._sources.add(source)
+        self._steps += len(inputs)
+        word = ()
+        for key, value in zip(inputs, outputs, strict=True):
+            word += (key,)
+            previous, origin = self._samples.setdefault(word, (value, source))
+            if previous != value and not self._conflict:
+                self._conflict = dict(inputs=list(word), outputs=[previous, value], sources=[origin, source])
+
+    def _choose(self):
+        if self._conflict:
+            self._plan = dict(state="conflict", conflict=self._conflict,
+                              reason="The same input history from reset produced different outputs.")
+            return
+        search = identification_search.Search(self._profile, self._samples, self._access, self._bound)
+        self._plan = plan = search.plan()
+        plan.update(access=[list(p) for p in self._access], lower_bound=len(self._access),
+                    distinctions=search.witnesses())
+        if plan["state"] == "identified":
+            plan["verification"] = identification_proof.verify(self.certificate())
+        if plan["state"] != "waiting":
+            return
+        trial = plan["next"]
+        if (len(self._history) >= MAX_RUNS or len(self._log["events"]) >= MAX_EVENTS
+                or self._steps + len(trial["inputs"]) > MAX_STEPS):
+            plan.update(state="limited", reason="Run, recording or journal limit reached.")
+        elif trial["cost"] > self._budget - self._spent:
+            plan.update(state="budget", reason="The next complete reset run exceeds the remaining budget.")
+        else:
+            trial["id"] = _digest([self._digest, trial])
+
+    @property
+    def request(self):
+        if self._plan["state"] == "waiting":
+            trial = self._plan["next"]
+            inputs = list(trial["inputs"])
+            return dict(id=trial["id"], inputs=inputs, steps=identification_inputs.steps(self._profile["inputs"], inputs),
+                        cost=trial["cost"])
+
+    def _record(self, event):
+        self._log["events"].append(event)
+        self._digest = _digest([self._digest, event])
+        self._choose()
+
+    def submit(self, request_id, outputs, *, source):
+        request = self.request
+        if not request or request["id"] != request_id:
+            raise ValueError("no matching outstanding request")
+        outputs = deepcopy(outputs)
+        self._observe(request["inputs"], outputs, source)
+        trial = dict(self._plan["next"], outputs=outputs, source=source)
+        if "forecast" in trial:
+            for i, (pred, actual) in enumerate(zip(trial["forecast"], outputs, strict=True), 1):
+                if pred != actual:
+                    trial["mismatch"] = dict(step=i, predicted=pred, observed=actual)
+                    break
+        self._history.append(trial)
+        self._spent += trial["cost"]
+        self._record(dict(request=request_id, outputs=outputs, source=source))
+
+    def extend(self, amount):
+        if self._plan["state"] != "budget" or not _money(amount):
+            raise ValueError("add a positive amount at a budget stop")
+        self._budget = _money(self._budget + amount)
+        self._record(dict(increase=amount))
+
+    def raise_bound(self, bound):
+        recordings._integer(bound, self._bound + 1, MAX_STATES, "new state bound")
+        if self._plan["state"] not in ("bound_exceeded", "identified") or len(self._log["events"]) >= MAX_EVENTS:
+            raise ValueError("raise the bound only after identification or a disproved bound")
+        self._bound = bound
+        self._record(dict(max_states=bound))
+
+    def run(self, measure):
+        while request := self.request:
+            key = request["id"]
+            reading = measure(request)
+            if reading is None:
+                break
+            if not isinstance(reading, dict) or set(reading) != {"outputs", "source"}:
+                raise ValueError("a reset run needs outputs and source")
+            self.submit(key, **reading)
+        return self.report()
+
+    def report(self):
+        return deepcopy(dict(question=self._profile["question"], inputs=self._profile["inputs"],
+                             budget=self._budget, spent=self._spent, remaining=self._budget - self._spent,
+                             max_states=self._bound, history=self._history, prefixes=len(self._samples),
+                             journal_sha256=_digest(self._log), **self._plan))
+
+    def journal(self):
+        return deepcopy(self._log)
+
+    def certificate(self):
+        if self._plan["state"] != "identified":
+            raise ValueError("the identification is incomplete")
+        runs = [*self._log["initial"], *({k: r[k] for k in ("inputs", "outputs", "source")} for r in self._history)]
+        return deepcopy(dict(format=identification_proof.FORMAT, profile=dict(self._profile, max_states=self._bound),
+                             runs=runs, **{k: self._plan[k] for k in ("access", "model", "distinctions")}))
+
+
+def replay(log):
+    if (not isinstance(log, dict) or set(log) != {"format", "profile", "initial", "budget", "events"}
+            or log["format"] != FORMAT or not isinstance(log["initial"], list)
+            or not isinstance(log["events"], list) or len(log["events"]) > MAX_EVENTS):
+        raise ValueError("invalid identification journal")
+    session = Session(log["profile"], log["initial"], budget=log["budget"])
+    for event in log["events"]:
+        if isinstance(event, dict) and set(event) == {"increase"}:
+            session.extend(event["increase"])
+        elif isinstance(event, dict) and set(event) == {"max_states"}:
+            session.raise_bound(event["max_states"])
+        elif isinstance(event, dict) and set(event) == {"request", "outputs", "source"}:
+            session.submit(event["request"], event["outputs"], source=event["source"])
+        else:
+            raise ValueError("invalid identification event")
+    return session

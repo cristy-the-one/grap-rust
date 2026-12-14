@@ -9,6 +9,8 @@ Use the [investigation runner](autonomous-investigation.md) with
 `--invent PROFILE.json` on a new study. The profile declares what you can
 vary, what each model can predict and what each experiment costs.
 You can also ask Grap to locate a change between two measured points.
+If you can reset the system and the order of earlier inputs matters,
+use [active identification](active-identification.md) to invent sequences.
 The examples below use synthetic data, Python 3.11 or newer and fresh
 output directories. Run them from the repository root.
 

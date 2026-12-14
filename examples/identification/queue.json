@@ -1,0 +1,17 @@
+{
+  "question": "When does a queue defer work?",
+  "max_states": 3,
+  "reset_cost": 2,
+  "inputs": {
+    "retry": {
+      "event": "retry",
+      "after_us": 5,
+      "cost": 1
+    },
+    "submit": {
+      "event": "submit",
+      "after_us": 10,
+      "cost": 2
+    }
+  }
+}

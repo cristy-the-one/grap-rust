@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import decision_cases, decision_files, investigation, investigation_review, recordings, report_files
+from . import identification, identification_files, identification_review
 from .invention import identity
 
 
@@ -16,6 +17,16 @@ def _json(obj):
 def _load(reader, path):
     raw, _ = reader.load(path, "input")
     return raw
+
+
+def read_json(path):
+    raw = _load(recordings.CaptureFiles(), path)
+    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=recordings._unique)
+
+
+def summary(session, report):
+    review = identification_review if isinstance(session, identification.Session) else investigation_review
+    return review.summary(report)
 
 
 def _readings(reader, spec, paths, request=None):
@@ -76,6 +87,8 @@ def _inventory(reader, spec, supply):
 
 def continue_study(session, *, reply=None, supply=()):
     """Expose one requested reading at a time. Never use acquisition inventory to pick tests."""
+    if isinstance(session, identification.Session):
+        return identification_files.continue_study(session, reply, supply)
     reader = recordings.CaptureFiles()
     if reply:
         request = session.request
@@ -112,21 +125,36 @@ def _artifacts(session):
         raise ValueError("journal exceeds the replay size limit")
     yield "journal.json", raw
     yield "report.json", _json(report)
+    if isinstance(session, identification.Session):
+        yield "review.html", identification_review.render(report, journal).encode()
+        if request := session.request:
+            yield "record.csv", identification_files.worksheet(request).encode()
+        if report["state"] == "identified":
+            from . import identification_rust
+            certificate = session.certificate()
+            yield "certificate.json", _json(certificate)
+            yield "controller.rs", identification_rust.render(certificate).encode()
+        return
     yield "review.html", investigation_review.render(report, journal).encode()
     if request := session.request:
         yield "record.csv", decision_files.worksheet(dict(spec=session.catalog()), request=request).encode()
 
 
 def resume(folder):
-    raw = _load(recordings.CaptureFiles(), folder / "journal.json")
-    log = json.loads(raw.decode("utf-8"), object_pairs_hook=recordings._unique)
-    session = investigation.replay(log)
+    log = read_json(folder / "journal.json")
+    engine = identification if isinstance(log, dict) and log.get("format") == identification.FORMAT else investigation
+    session = engine.replay(log)
+    optional = {"record.csv"}
+    if engine is identification:
+        optional.update(("controller.rs", "certificate.json"))
     for name, value in _artifacts(session):
+        optional.discard(name)
         with (folder / name).open("rb") as stream:
             if stream.read(len(value) + 1) != value:
                 raise ValueError(f"{name} differs from replay")
-    if not session.request and (folder / "record.csv").exists():
-        raise ValueError("unexpected record.csv")
+    for name in sorted(optional):
+        if (folder / name).exists():
+            raise ValueError(f"unexpected {name}")
     return session
 
 
@@ -144,8 +172,9 @@ def write(session, dest, graph=False):
                 import pygrap
             except ImportError as exc:
                 raise ValueError("--graph needs pygrap from this checkout") from exc
-            from . import investigation_graph
-            index = investigation_graph.record(pygrap.IndexedKnowledgeGraph(str(folder / "graph")),
-                                               session.report(), session.journal())
+            from . import identification_graph, investigation_graph
+            graph_export = identification_graph if isinstance(session, identification.Session) else investigation_graph
+            index = graph_export.record(pygrap.IndexedKnowledgeGraph(str(folder / "graph")),
+                                        session.report(), session.journal())
             (folder / "graph-index.json").write_bytes(_json(index))
         report_files.publish(folder, dest)

@@ -1,0 +1,17 @@
+{
+  "question": "When does a button press count as a new press?",
+  "max_states": 3,
+  "reset_cost": 1,
+  "inputs": {
+    "quick": {
+      "event": "press",
+      "after_us": 10000,
+      "cost": 1
+    },
+    "late": {
+      "event": "press",
+      "after_us": 80000,
+      "cost": 2
+    }
+  }
+}
