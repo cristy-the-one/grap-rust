@@ -270,6 +270,10 @@ impl ShardedGraph {
         fusion_mode = String::from("rrf"),
         rrf_k = 60.0,
     ))]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "preserve the public Python positional and keyword search arguments"
+    )]
     fn search_and_traverse_hybrid(
         &self,
         query: &str,
