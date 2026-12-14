@@ -4,7 +4,8 @@ import csv
 from html import escape
 from io import StringIO
 
-from . import signal_review
+from . import chain_change_review, signal_review
+from .chain_format import ms as _number, policy as _policy, span as _span
 from .review import _STYLE
 from .signal_capture import RESPONSE
 
@@ -25,15 +26,6 @@ table{min-width:740px}tbody th{min-width:6rem}
 _COLORS = ("#27617f", "#63509a", "#11776e", "#a14b1c", "#40558b", "#6a576a", "#506678")
 
 
-def _number(us):
-    whole, part = divmod(us, 1000)
-    return f"{whole:,}." + f"{part:03}".rstrip("0") if part else f"{whole:,}"
-
-
-def _span(pair):
-    return "–".join(_number(v) for v in dict.fromkeys(pair))
-
-
 def _source(us):
     return "Reset value" if us is None else f"Input at {_number(us)} ms"
 
@@ -44,19 +36,6 @@ def _route(rule):
 
 def _has_delivery(report):
     return any("delivery" in s for s in report["recordings"]["config"]["chain"]["stages"])
-
-
-def _policy(stage):
-    delivery = stage["delivery"]
-    kind = delivery["kind"]
-    if kind == "fifo":
-        overflow = "evict oldest" if delivery["overflow"] == "drop_oldest" else "reject newest"
-        return f'FIFO {delivery["capacity"]}, {overflow}'
-    if kind == "loss":
-        return f'periodic loss every {delivery["every"]} writes, offset {delivery["offset"]} (zero-based)'
-    if kind == "lag":
-        return f'lag by {delivery["writes"]} write' + ("s" if delivery["writes"] != 1 else "")
-    return "latest value"
 
 
 def _startup(plan):
@@ -130,6 +109,8 @@ def summary(report):
         lines.append("  Further steps in experiments.csv")
     if report["plan"].get("controls"):
         lines.append("  The worksheet includes steady inputs to cover missing endpoint levels.")
+    if "what_if" in report:
+        lines.extend(chain_change_review.summary(report["what_if"]))
     return "\n".join(lines).replace("→", "->").replace("–", "-").replace("·", "-")
 
 
@@ -509,6 +490,8 @@ def _page(report):
                'Support needs known low and high readings at the endpoint in each split.</section>')
     if suggestion := _next_reading(report):
         yield f'<p class="meta"><b>Next measurement</b> · {suggestion} <a href="#steps">See predictions</a></p>'
+    if "what_if" in report:
+        yield from chain_change_review.section(report)
     yield from _journey(result)
     yield from _inboxes(report, result)
     yield from _latency(report, result)

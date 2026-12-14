@@ -122,6 +122,9 @@ signal along, [compare execution chains](signal-chain.md) to separate
 transport time from scheduling waits and plan intermediate measurements.
 If the receiver can read an older update, [compare delivery policies](signal-delivery.md)
 and check whether an early reading can distinguish them.
+Add [`--what-if`](what-if.md) to compare proposed clock, delivery and route
+changes on the surviving chains. The original measurements and planned
+experiments stay unchanged.
 The general controller learner above uses explicit input and output pairs.
 
 ## Reproduce and inspect the evidence

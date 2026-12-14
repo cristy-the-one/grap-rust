@@ -22,6 +22,14 @@ def _choices(value, low, high, field):
     return sorted(values)
 
 
+def transfer_range(delay):
+    if not isinstance(delay, list) or len(delay) != 2:
+        raise ValueError("transfer_us must be [minimum, maximum]")
+    lower = recordings._integer(delay[0], 0, MAX_US, "minimum transfer_us")
+    recordings._integer(delay[1], lower, MAX_US, "maximum transfer_us")
+    return delay
+
+
 def settings(data, inputs):
     """Validate structural alternatives separately from DBC signal resolution."""
     if len(inputs) != 1 or not isinstance(data, dict) or set(data) != {"stages"}:
@@ -46,11 +54,7 @@ def settings(data, inputs):
             raise ValueError("the final stage uses the response and has no outgoing transfer")
         periods = _choices(stage["period_us"], 1, MAX_US, "period_us")
         phases = _choices(stage["phase_us"], 0, periods[0] - 1, "phase_us")
-        delay = stage.get("transfer_us", [0, 0])
-        if not isinstance(delay, list) or len(delay) != 2:
-            raise ValueError("transfer_us must be [minimum, maximum]")
-        lower = recordings._integer(delay[0], 0, MAX_US, "minimum transfer_us")
-        recordings._integer(delay[1], lower, MAX_US, "maximum transfer_us")
+        delay = transfer_range(stage.get("transfer_us", [0, 0]))
         if "tap" in stage:
             taps[name] = stage["tap"]
         normalized.append(dict(name=name, period_us=periods, phase_us=phases, transfer_us=delay,
@@ -76,6 +80,21 @@ def _transfers(left, right):
         low = end + 1
 
 
+def delay_classes(stages, limit):
+    """Partition a concrete route again whenever a clock or link changes."""
+    bands, size = [], 1
+    for left, right in zip(stages, stages[1:]):
+        options = []
+        for interval in _transfers(left, right):
+            options.append(interval)
+            if len(options) * size > limit:
+                raise ValueError(f"more than {MAX_CANDIDATES} task chains, narrow the transfer ranges")
+        size *= len(options)
+        bands.append(options)
+    for delays in product(*bands):
+        yield [dict(s, transfer_us=d) for s, d in zip(stages, (*delays, [0, 0]), strict=True)]
+
+
 def candidates(config):
     choices, count = [], 1
     for stage in config["stages"]:
@@ -94,17 +113,7 @@ def candidates(config):
     result = []
     for path in product(*choices):
         stages = [s for s in path if s is not None]
-        bands, size = [], 1
-        for left, right in zip(stages, stages[1:]):
-            options = []
-            for interval in _transfers(left, right):
-                options.append(interval)
-                if len(result) + len(options) * size > MAX_CANDIDATES:
-                    raise ValueError(f"more than {MAX_CANDIDATES} task chains, narrow the transfer ranges")
-            size *= len(options)
-            bands.append(options)
-        for delays in product(*bands):
-            rows = [dict(s, transfer_us=d) for s, d in zip(stages, (*delays, [0, 0]), strict=True)]
+        for rows in delay_classes(stages, MAX_CANDIDATES - len(result)):
             result.append(dict(id=f"C{len(result) + 1}", stages=rows))
     return result
 

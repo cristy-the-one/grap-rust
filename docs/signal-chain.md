@@ -102,7 +102,8 @@ assumptions. They do not prove which software runs on a device.
 What if the network loses some writes? With the same recordings, a
 [second delivery model](signal-delivery.md#revisit-the-four-task-chain)
 also fits and raises the worst-case reaction time to 184.999 ms. A change
-at 145 ms distinguishes the models.
+at 145 ms distinguishes the models. You can then [test a faster task or
+link](what-if.md) against every surviving chain.
 
 ## Supply your own captures
 
@@ -176,8 +177,8 @@ for memory or [clock inference](signal-clock.md) for a single uncertain schedule
    instead requires a high input from reset through the reading. All
    active observations still test the routes. If the step readings alone
    miss an output level, the worksheet includes optional constant-input
-   controls. The low
-   readings at 227 ms in the example already provide that coverage.
+   controls. The low readings at 227 ms in the example already provide
+   that coverage.
 
 `report.json` contains decoded rows, digests, compared paths and constraints.
 `task-chains.csv` includes the elapsed time per stage on the fastest and

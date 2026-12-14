@@ -150,6 +150,10 @@ when the input sample from 300 ms is just **27 ms old**. To verify the
 loss mechanism independently, match sequence numbers at the sending
 and receiving ECUs.
 
+The [counterfactual timing guide](what-if.md) reuses this step to compare
+nine redesigns. One meets a 125 ms deadline while delaying some inputs
+by 50 ms.
+
 ## Specify a delivery policy
 
 Put `delivery` on the **sending stage** of a [task chain](signal-chain.md).

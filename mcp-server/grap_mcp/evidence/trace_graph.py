@@ -211,8 +211,38 @@ def record_chain(graph, report):
             for row in report.get("holdout", {}).get("observations", {}).get(test_id, []):
                 sample = samples[row["run"], row["line"], test["channel"]]
                 graph.add_edge(trial, sample, 1.0, dict(role="observed_at", value=row["observed"]))
+    if "what_if" in report:
+        _record_changes(graph, report["what_if"], index, samples, config["input"])
     graph.save()
     return index
+
+
+def _record_changes(graph, study, index, samples, trigger):
+    """Projections refer to fitted chains and recorded inputs, never to measured new outputs."""
+    scenarios = index["scenarios"] = {}
+    source = graph.add_node(study["source"]["sha256"], "ScenarioFile") if "source" in study else None
+    for scenario in study["scenarios"]:
+        name = scenario["name"]
+        node = scenarios[name] = graph.add_node(name, "ChainChange")
+        if source is not None:
+            graph.add_edge(node, source, 1.0, dict(role="specified_by", state=scenario["state"],
+                                                  shortlisted=name in study["shortlist"]))
+        for i, case in enumerate(scenario["cases"], 1):
+            trial = graph.add_node(f"{name} / {i}", "ProjectedTiming")
+            attrs = dict(role="projects", state=case["state"])
+            if case["state"] == "exact":
+                attrs.update(before_max_us=str(case["before_us"][1]), after_max_us=str(case["after_us"][1]),
+                             delta_min_us=str(case["delta_us"][0]), delta_max_us=str(case["delta_us"][1]))
+            graph.add_edge(node, trial, 1.0, attrs)
+            graph.add_edge(trial, index["rules"][case["chain"]], 1.0,
+                           dict(role="uses_baseline", evidence=case["evidence"]))
+            if replay := case.get("replay"):
+                at = replay["onset_us"]
+                for line in replay["input_lines"]:
+                    graph.add_edge(trial, samples[replay["run"], line, trigger], 1.0,
+                                   dict(role="replays_input", onset_us=str(at),
+                                        before_us=str(replay["before_ticks"][-1] - at),
+                                        after_us=str(replay["after_ticks"][-1] - at)))
 
 
 def record_clock(graph, report):

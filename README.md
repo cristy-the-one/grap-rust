@@ -172,6 +172,11 @@ sample behind each result and shows where a 124.999 ms delay accumulates.
 stale reads, FIFO overflow and periodic message loss. Two policies agree
 forever after 45 ms. One reading at 6 ms after reset separates them.
 
+**Test a redesign against the same input** with the
+[counterfactual timing guide](docs/what-if.md). Halving a task period
+saves 100 ms on one recorded step and only 10 ms in the worst case.
+Grap checks each surviving chain and gives a test for any slowdown.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.
