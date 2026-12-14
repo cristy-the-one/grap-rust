@@ -56,6 +56,9 @@ New-Item -ItemType Directory -Force "$RUN\in", "$RUN\graph-out", "$RUN\ws", "$RU
 Copy the inputs into `$RUN\in`: the ReqIF file(s), the DBC file(s), any ARXML file(s), and
 (for §5) one recording as `.asc`.
 
+If the requirements are a wiki page and not a ReqIF file, convert the page first with
+`scripts/confluence_to_reqif.py`; see [requirements from a wiki page](wiki-to-reqif.md).
+
 **Pick a scope before you start:** 3 to 10 requirements that you know well and that name
 signals you can find in the DBC. The first run is for finding out what breaks, not for
 covering the corpus.

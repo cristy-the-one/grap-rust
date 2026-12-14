@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed an [unstable tie in reciprocal rank fusion](docs/executable-laws.md) and [stale text after restoring a snapshot](docs/state-machines.md#the-snapshot-failure-in-grap).
 
 ### Added
+- `scripts/confluence_to_reqif.py` converts a wiki page saved as Markdown or HTML into ReqIF for `build_automotive_graph.py`, with identifiers that survive page edits and a check of signal names against a DBC. See [requirements from a wiki page](docs/wiki-to-reqif.md).
 - `IndexedKnowledgeGraph::new_on_disk_with_merge_policy(segments_per_tier)` — convenient constructor for on-disk graphs with tiered merging enabled from the start.
 - `grap-cli start-workers` subcommand — long-running process that keeps background merge/vacuum workers alive (very useful for demos and light production use).
 - `--merge-policy <n>` flag to the interactive demo. When used, the demo automatically spawns a background worker process so real tiered merging can be observed during the run.
