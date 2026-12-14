@@ -21,7 +21,12 @@ def render(proof):
     lines.extend(["            _ => return None,", "        };", "        self.state = next;",
                   "        Some(output)", "    }", "}", "", "#[test]", "fn replay_from_reset() {",
                   "    let runs: &[&[(&str, u64, i32)]] = &["])
+    excluded = set(proof.get("excluded_sources", ()))
+    if excluded:
+        lines.insert(1, f"// Excluded {len(excluded)} inconsistent acquisition(s). See certificate.json for raw evidence.")
     for trial in proof["runs"]:
+        if trial["source"] in excluded:
+            continue
         lines.append("        &[")
         for key, actual in zip(trial["inputs"], trial["outputs"], strict=True):
             action = menu[key]

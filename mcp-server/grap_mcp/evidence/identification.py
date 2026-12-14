@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from . import identification_inputs, identification_proof, identification_search, recordings
+from . import reset_analysis, reset_evidence, reset_sequences
 from .identification_inputs import MAX_STATES, MAX_STEPS
 from .identification_search import predict as predict
 from .investigation import _digest, _money
@@ -19,8 +20,14 @@ class Session:
         identification_inputs.validate(self._profile)
         self._log = dict(format=FORMAT, profile=self._profile, initial=deepcopy(list(initial)),
                          budget=_money(budget), events=[])
-        self._bound, self._budget = profile["max_states"], budget
+        self._bound, self._budget = profile.get("max_states"), budget
         self._samples, self._sources, self._history = {}, set(), []
+        self._evidence, self._free, self._probes = None, None, {}
+        if self._bound is None:
+            self._free = reset_sequences.FreeRuns(self._profile)
+        elif "resets" in profile:
+            self._evidence = reset_evidence.Evidence(profile["resets"]["max_faults"])
+            self._samples = self._evidence.samples
         self._access, self._conflict = [()], None
         self._spent = self._steps = 0
         for row in self._log["initial"]:
@@ -38,6 +45,9 @@ class Session:
             raise ValueError("too many recorded steps")
         self._sources.add(source)
         self._steps += len(inputs)
+        if recorder := self._free or self._evidence:
+            recorder.add(inputs, outputs, source)
+            return
         word = ()
         for key, value in zip(inputs, outputs, strict=True):
             word += (key,)
@@ -45,15 +55,23 @@ class Session:
             if previous != value and not self._conflict:
                 self._conflict = dict(inputs=list(word), outputs=[previous, value], sources=[origin, source])
 
-    def _choose(self):
+    def _learn(self):
+        if self._evidence and (conflict := self._evidence.conflict()):
+            return dict(state="conflict", conflict=conflict,
+                        reason="No removal within the fault allowance reconciles the complete runs.")
         if self._conflict:
-            self._plan = dict(state="conflict", conflict=self._conflict,
-                              reason="The same input history from reset produced different outputs.")
-            return
+            return dict(state="conflict", conflict=self._conflict,
+                        reason="The same input history from reset produced different outputs.")
         search = identification_search.Search(self._profile, self._samples, self._access, self._bound)
-        self._plan = plan = search.plan()
+        plan = search.plan()
         plan.update(access=[list(p) for p in self._access], lower_bound=len(self._access),
                     distinctions=search.witnesses())
+        if self._evidence:
+            self._audit(plan)
+        return plan
+
+    def _choose(self):
+        self._plan = plan = self._free.plan() if self._free else self._learn()
         if plan["state"] == "identified":
             plan["verification"] = identification_proof.verify(self.certificate())
         if plan["state"] != "waiting":
@@ -66,6 +84,24 @@ class Session:
             plan.update(state="budget", reason="The next complete reset run exceeds the remaining budget.")
         else:
             trial["id"] = _digest([self._digest, trial])
+
+    def _audit(self, plan):
+        if rows := plan.get("model"):
+            rejected = [r["source"] for r in (*self._log["initial"], *self._history)
+                        if predict(rows, r["inputs"]) != r["outputs"]]
+            if len(rejected) > self._evidence.limit:
+                # All bounded candidates agree on the corroborated prefixes. The
+                # remaining raw readings can still disprove that entire class.
+                plan.pop("model")
+                plan.pop("verified_through")
+                plan.update(state="bound_exceeded", incompatible_sources=rejected,
+                            reason="The only behavior within the bound disagrees with too many runs.")
+            else:
+                plan["excluded_sources"] = rejected
+        plan["resets"] = reset_analysis.findings(self._profile, self._evidence, plan.get("model"))
+        if plan["state"] == "waiting":
+            trial = reset_analysis.probe(self._profile, self._evidence, plan, self._probes, self._budget - self._spent)
+            plan["next"] = dict(trial, previous_runs=self._evidence.attempts(trial["inputs"]))
 
     @property
     def request(self):
@@ -103,6 +139,8 @@ class Session:
         self._record(dict(increase=amount))
 
     def raise_bound(self, bound):
+        if self._free:
+            raise ValueError("the unknown-start study has no state bound")
         recordings._integer(bound, self._bound + 1, MAX_STATES, "new state bound")
         if self._plan["state"] not in ("bound_exceeded", "identified") or len(self._log["events"]) >= MAX_EVENTS:
             raise ValueError("raise the bound only after identification or a disproved bound")
@@ -123,7 +161,8 @@ class Session:
     def report(self):
         return deepcopy(dict(question=self._profile["question"], inputs=self._profile["inputs"],
                              budget=self._budget, spent=self._spent, remaining=self._budget - self._spent,
-                             max_states=self._bound, history=self._history, prefixes=len(self._samples),
+                             max_states=self._bound, history=self._history,
+                             prefixes=len(self._free.prefixes if self._free else self._samples),
                              journal_sha256=_digest(self._log), **self._plan))
 
     def journal(self):
@@ -133,8 +172,11 @@ class Session:
         if self._plan["state"] != "identified":
             raise ValueError("the identification is incomplete")
         runs = [*self._log["initial"], *({k: r[k] for k in ("inputs", "outputs", "source")} for r in self._history)]
-        return deepcopy(dict(format=identification_proof.FORMAT, profile=dict(self._profile, max_states=self._bound),
-                             runs=runs, **{k: self._plan[k] for k in ("access", "model", "distinctions")}))
+        proof = dict(format=identification_proof.FORMAT, profile=dict(self._profile, max_states=self._bound),
+                     runs=runs, **{k: self._plan[k] for k in ("access", "model", "distinctions")})
+        if self._evidence:
+            proof.update(format=identification_proof.RESET_FORMAT, excluded_sources=self._plan["excluded_sources"])
+        return deepcopy(proof)
 
 
 def replay(log):

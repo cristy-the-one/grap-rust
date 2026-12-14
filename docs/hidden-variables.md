@@ -68,6 +68,10 @@ Agreement on finite runs cannot establish the cause.
 
 ## When even the entire input history agrees
 
+If different startup settings could come from a restart that leaves
+state behind, [compare identical follow-ups after a restart](imperfect-resets.md).
+The continuous recording example works even with an unknown initial state.
+
 ```powershell
 $reader = @("$p/reader.csv", '--context', "$p/reader.json")
 python scripts/learn_traces.py @reader --out target/context-reader

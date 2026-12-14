@@ -1,5 +1,6 @@
 """Adapt exact reset recordings and blind worksheets to an identification session."""
 
+from collections import defaultdict, deque
 import csv
 from io import StringIO
 
@@ -28,7 +29,8 @@ def start(profile, observations, budget):
 
 
 def continue_study(session, reply, supply):
-    profile = session.journal()["profile"]
+    journal = session.journal()
+    profile = journal["profile"]
     if reply:
         request = session.request
         if not request:
@@ -38,10 +40,20 @@ def continue_study(session, reply, supply):
             raise ValueError("return one complete run matching the outstanding request and its exact timing")
         session.submit(request["id"], rows[0]["outputs"], source=rows[0]["source"])
     if supply and session.request:
-        pool = {}
+        consumed = {e["source"]: e for e in session.report()["history"]}
+        pool = defaultdict(deque)
         for run in _runs(profile, supply):
-            pool.setdefault(tuple(run["inputs"]), dict(outputs=run["outputs"], source=run["source"]))
-        session.run(lambda q: pool.get(tuple(q["inputs"])))
+            if old := consumed.get(run["source"]):
+                if old["inputs"] != run["inputs"] or old["outputs"] != run["outputs"]:
+                    raise ValueError("a supplied run changed under a previously used source name")
+                continue
+            pool[tuple(run["inputs"])].append(dict(outputs=run["outputs"], source=run["source"]))
+
+        def acquire(request):
+            queue = pool[tuple(request["inputs"])]
+            return queue.popleft() if queue else None
+
+        session.run(acquire)
 
 
 def worksheet(request):

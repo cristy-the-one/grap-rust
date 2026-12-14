@@ -17,6 +17,11 @@ invalid, include the actual rejection response when it is observable.
 For irregular timestamps or missing context, see [trace learning](learn-traces.md)
 and [hidden variables](hidden-variables.md).
 
+If a restart might leave state behind, [test the restart itself](imperfect-resets.md).
+The optional `resets` profile also allows a bounded number of faulty
+recordings. With an uncontrolled starting state, Grap looks for direct
+evidence of retention and withholds the controller certificate.
+
 ## Find the retry rule
 
 Run these examples from the repository root with Python 3.11 or newer.

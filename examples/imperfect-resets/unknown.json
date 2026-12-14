@@ -1,0 +1,29 @@
+{
+  "question": "Does the pending flag survive a restart?",
+  "reset_cost": 2,
+  "inputs": {
+    "set": {
+      "event": "set",
+      "after_us": 10,
+      "cost": 1
+    },
+    "read": {
+      "event": "read",
+      "after_us": 10,
+      "cost": 1
+    },
+    "restart": {
+      "event": "restart",
+      "after_us": 10,
+      "cost": 1
+    }
+  },
+  "resets": {
+    "test": [
+      "restart"
+    ],
+    "max_faults": 1,
+    "start": "unknown",
+    "depth": 1
+  }
+}
