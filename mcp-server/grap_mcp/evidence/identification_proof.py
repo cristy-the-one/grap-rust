@@ -6,6 +6,7 @@ from . import identification_inputs as contract
 
 
 FORMAT = "grap-identification-proof-v1"
+RESET_FORMAT = "grap-reset-proof-v1"
 
 
 def _require(ok, reason):
@@ -19,10 +20,11 @@ def _word(word, menu):
     return tuple(word)
 
 
-def _replay(runs, menu, rows):
-    """Index the observed state label after every exact prefix, verifying every output."""
+def _replay(runs, menu, rows, limit):
+    """Count complete matching transcripts independently of the learner's votes."""
     _require(isinstance(runs, list), "expected reset runs")
     labels, refs, sources = {(): 0}, {}, set()
+    counts, excluded = {}, []
     steps = 0
     for run in runs:
         _require(isinstance(run, dict) and set(run) == {"inputs", "outputs", "source"}, "invalid reset run")
@@ -34,11 +36,18 @@ def _replay(runs, menu, rows):
         prefix = ()
         for key, value in zip(run["inputs"], run["outputs"], strict=True):
             edge = rows[labels[prefix]][key]
-            _require(value == edge["output"], "measurement disagrees with table")
+            if value != edge["output"]:
+                excluded.append(source)
+                _require(len(excluded) <= limit, "measurement disagrees with table beyond the fault limit")
+                break
             prefix += (key,)
             labels[prefix] = edge["to"]
             refs.setdefault(prefix, (value, source))
-    return labels, refs
+            counts[prefix] = counts.get(prefix, 0) + 1
+    for word, count in counts.items():
+        if count <= limit:
+            del labels[word], refs[word]
+    return labels, refs, excluded
 
 
 def _separators(access, pairs, refs, menu):
@@ -64,11 +73,16 @@ def _separators(access, pairs, refs, menu):
 
 def verify(certificate):
     """Return checked counts, or reject an unsupported table or state bound."""
-    _require(isinstance(certificate, dict) and set(certificate) == {
-        "format", "profile", "model", "access", "distinctions", "runs"} and certificate["format"] == FORMAT,
-        "unknown certificate format")
+    fields = {"format", "profile", "model", "access", "distinctions", "runs"}
+    _require(isinstance(certificate, dict) and fields <= set(certificate), "missing certificate fields")
     profile, rows = certificate["profile"], certificate["model"]
     contract.validate(profile)
+    _require("max_states" in profile, "a model needs a repeatable starting state")
+    if "resets" in profile:
+        fields.add("excluded_sources")
+    expected = RESET_FORMAT if "resets" in profile else FORMAT
+    _require(set(certificate) == fields and certificate["format"] == expected, "unknown certificate format")
+    limit = profile.get("resets", {}).get("max_faults", 0)
     bound, menu = profile["max_states"], profile["inputs"]
     _require(isinstance(rows, list) and 1 <= len(rows) <= bound, "state count")
     for row in rows:
@@ -76,7 +90,8 @@ def verify(certificate):
         for edge in row.values():
             _require(isinstance(edge, dict) and set(edge) == {"output", "to"} and type(edge["to"]) is int
                      and 0 <= edge["to"] < len(rows) and type(edge["output"]) is int, "invalid transition")
-    labels, refs = _replay(certificate["runs"], menu, rows)
+    labels, refs, excluded = _replay(certificate["runs"], menu, rows, limit)
+    _require(certificate.get("excluded_sources", []) == excluded, "exclusions disagree with replay")
     _require(isinstance(certificate["access"], list) and len(certificate["access"]) == len(rows), "state access")
     access = [_word(p, menu) for p in certificate["access"]]
     _require(not access[0] and all(labels.get(p) == i for i, p in enumerate(access)), "unreachable state")
@@ -102,5 +117,12 @@ def verify(certificate):
                 transitions += len(menu)
         checked.update(frontier)
         frontier = following - checked
-    return dict(states=len(rows), max_states=bound, pairs=len(pairs), prefixes=len(refs),
-                transitions=transitions, signatures=signatures)
+    result = dict(states=len(rows), max_states=bound, pairs=len(pairs), prefixes=len(refs),
+                  transitions=transitions, signatures=signatures)
+    if "resets" in profile:
+        effects = {}
+        for key in profile["resets"]["test"]:
+            image = {row[key]["to"] for row in rows}
+            effects[key] = "retains" if len(image) > 1 else "restores" if image == {0} else "reinitializes"
+        result.update(fault_limit=limit, excluded_sources=excluded, effects=effects)
+    return result

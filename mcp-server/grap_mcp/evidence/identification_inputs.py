@@ -9,11 +9,10 @@ MAX_STEPS = 8192
 
 
 def validate(profile):
-    if not isinstance(profile, dict) or set(profile) != {"question", "inputs", "max_states", "reset_cost"}:
-        raise ValueError("identification needs question, inputs, max_states and reset_cost")
+    if not isinstance(profile, dict) or set(profile) - {"resets", "max_states"} != {"question", "inputs", "reset_cost"}:
+        raise ValueError("identification needs question, inputs and reset_cost")
     decision_cases._text(profile["question"], "question", 1024)
     recordings._integer(profile["reset_cost"], 0, 10**9, "reset_cost")
-    recordings._integer(profile["max_states"], 1, MAX_STATES, "max_states")
     menu = profile["inputs"]
     if not isinstance(menu, dict) or not 1 <= len(menu) <= 8:
         raise ValueError("declare 1 to 8 timed inputs")
@@ -30,6 +29,23 @@ def validate(profile):
         if (event, gap) in symbols:
             raise ValueError("duplicate event and delay")
         symbols[event, gap] = key
+    if "resets" in profile:
+        settings = profile["resets"]
+        if not isinstance(settings, dict) or set(settings) - {"start", "depth"} != {"test", "max_faults"}:
+            raise ValueError("resets needs test and max_faults")
+        tests = settings["test"]
+        if (not isinstance(tests, list) or not tests or not all(isinstance(k, str) and k in menu for k in tests)
+                or len(tests) != len(set(tests))):
+            raise ValueError("test needs distinct declared restart inputs")
+        recordings._integer(settings["max_faults"], 0, 3, "max_faults")
+        if settings.get("start") == "unknown":
+            if "max_states" in profile or len(tests) == len(menu):
+                raise ValueError("unknown starts need a non-restart input and no max_states")
+            recordings._integer(settings.get("depth"), 1, 2, "depth")
+            return symbols
+        if "start" in settings or "depth" in settings:
+            raise ValueError("only unknown starts use start and depth")
+    recordings._integer(profile.get("max_states"), 1, MAX_STATES, "max_states")
     return symbols
 
 

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Engineering analysis
 
+- [Investigate imperfect resets](docs/imperfect-resets.md) with matched experiments, a shared fault allowance and measured evidence of persistent state. Find the cheapest recovery sequence in an identified model or test for retained history with an uncontrolled start.
 - [Identify stateful behavior](docs/active-identification.md) through budgeted reset experiments. Challenge the assumed state limit and export a checkable certificate, measured distinctions and a standalone Rust controller.
 - [Invent experiments](docs/experiment-invention.md) from declared input domains, test competing explanations on new combinations and locate changes between measured points on an integer grid.
 - [Run an investigation across multiple rounds](docs/autonomous-investigation.md). Select affordable experiments, challenge revised explanations with fresh observations and replay the decisions from a saved journal.

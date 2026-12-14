@@ -18,7 +18,7 @@ def main(argv=None):
     parser.add_argument("question", type=Path, nargs="?", help="decision question JSON for a new study")
     parser.add_argument("--budget", type=int, help="maximum additional measurement cost")
     parser.add_argument("--invent", type=Path, help="input domains, model projections and integer boundary searches")
-    parser.add_argument("--identify", type=Path, help="learn a controller from reset runs using a timed input profile")
+    parser.add_argument("--identify", type=Path, help="learn a controller or test imperfect resets with a timed input profile")
     parser.add_argument("--observations", type=Path, action="append", default=[], help="existing observations, repeatable")
     parser.add_argument("--resume", type=Path, help="replay a previous snapshot before continuing")
     parser.add_argument("--add-budget", type=int, help="extend a stopped budget on resume")
@@ -43,6 +43,9 @@ def main(argv=None):
                 unit = "state" if counts["states"] == 1 else "states"
                 print(f'Verified {counts["states"]} {unit} under a bound of {counts["max_states"]} '
                       f'using {counts["prefixes"]} measured prefixes.')
+                for key, effect in counts.get("effects", {}).items():
+                    print(f'{key}  {effect}  excluded runs {len(counts["excluded_sources"])}  '
+                          f'fault limit {counts["fault_limit"]}')
                 return 0
             session = files.resume(args.check or args.resume)
             if args.raise_bound is not None:
@@ -69,7 +72,7 @@ def main(argv=None):
             files.write(session, args.out, args.graph)
         report = session.report()
         print_review(files.summary(session, report), args.check or args.out)
-        return 0 if report["state"] in ("resolved", "identified") else 1
+        return 0 if report["state"] in ("resolved", "identified", "retention_detected") else 1
     except (OSError, ValueError, RecursionError, csv.Error, RuntimeError) as exc:
         parser.error(str(exc))
 

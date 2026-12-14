@@ -266,6 +266,12 @@ to try and finds histories that change the next response. The queue
 example uncovers a two-retry rule and exports a Rust controller with
 a certificate that states exactly which assumptions it needs.
 
+**Test [what survives a restart](docs/imperfect-resets.md).** Grap can
+compare the same follow-up after different histories, allow for faulty
+recordings and find a low-cost way back to the initial state. If there
+is no reliable way to initialize the system, it can look for a
+counterexample inside continuous recordings.
+
 **Check whether an answer changes for the right reason** with the
 [decision review](docs/decision-checks.md). Compare one input at a time,
 find the conditions that reverse a result and choose the least costly
