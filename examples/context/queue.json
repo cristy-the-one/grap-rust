@@ -1,0 +1,6 @@
+{
+  "target": "submit",
+  "sensors": ["backlog", "economy"],
+  "max_age_us": {"backlog": 10, "economy": 5},
+  "costs": {"value.backlog": 4}
+}

@@ -1,0 +1,24 @@
+{
+  "channel": "can0",
+  "reset_id": "700",
+  "chain": {
+    "stages": [
+      {
+        "name": "publish", "period_us": 10000, "phase_us": 0,
+        "transfer_us": [1000, 4000],
+        "delivery": [
+          {"kind": "latest"},
+          {"kind": "lag", "writes": 1},
+          {"kind": "fifo", "capacity": 2, "overflow": "drop_oldest"},
+          {"kind": "fifo", "capacity": 2, "overflow": "drop_newest"},
+          {"kind": "loss", "every": 3, "offset": 1}
+        ]
+      },
+      {"name": "render", "period_us": 40000, "phase_us": 5000}
+    ]
+  },
+  "inputs": {
+    "dark": {"signal": "Environment.AmbientLux", "op": "le", "value": 50, "max_gap_us": 50000}
+  },
+  "output": {"signal": "Display.Night", "op": "eq", "value": 1, "max_gap_us": 45000}
+}

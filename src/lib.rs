@@ -46,7 +46,9 @@ pub mod graph;
 pub mod ids;
 pub mod index;
 pub mod properties;
-pub mod query; // Full-text BM25 index (Phase 2)
+pub mod query;
+pub mod retrieval;
+mod traversal;
 
 // On-disk segmented text index (0.2) — always available.
 // Power users can access the full modules at `grap::on_disk_index` and `grap::on_disk_text_index`.
@@ -82,6 +84,10 @@ pub use graph::{KnowledgeGraph, NodeIntegrity};
 pub use ids::{EdgeId, NodeId, PropertyTag};
 pub use properties::{PropertyFilter, PropertyRegistry, PropertyValue};
 pub use query::{GraphQuery, QueryBuilder, QueryResult};
+pub use retrieval::{
+    EvidenceHop, PathReport, PathStep, RetrievalHit, RetrievalQuery, RetrievalReport,
+    RetrievalStats,
+};
 
 // Index types (always available – makes the engine truly useful)
 pub use index::{

@@ -37,6 +37,12 @@ pub struct GlobalNodeId {
     pub local: NodeId,
 }
 
+impl std::fmt::Display for GlobalNodeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "S{}/{}", self.shard.0, self.local)
+    }
+}
+
 /// Represents a cross-shard reference ("ghost edge").
 ///
 /// When a logical edge would connect two nodes that hash to different shards,
@@ -149,12 +155,12 @@ pub struct ShardedQueryResult {
     pub graph_strength: f64,
     /// Final blended score using `HybridWeights` (or legacy FusionWeights for non-hybrid paths).
     pub fused_score: f64,
-    /// Number of hops from the nearest seed node.
+    /// Number of hops along the strongest route from a seed.
     pub depth: u32,
     /// The path taken. May contain [`ShardedPathHop::CrossShard`] entries when
     /// the query crossed shard boundaries via ghost edges.
     pub path: Vec<ShardedPathHop>,
-    /// A short prefix of the node's text content (useful for display / debugging).
+    /// Full text of the selected node.
     pub text: String,
 }
 
@@ -181,7 +187,6 @@ pub(crate) struct CachedRemoteNode {
 /// [`ShardRouter`].
 pub(crate) struct Shard {
     /// Identifier of this shard.
-    #[allow(dead_code)]
     pub id: ShardId,
     /// The actual graph + inverted index living on this shard.
     pub graph: IndexedKnowledgeGraph,
@@ -321,6 +326,8 @@ fn fxhash64(data: &[u8]) -> u64 {
     hash ^ (hash >> 31)
 }
 
+type IncomingGhosts = HashMap<GlobalNodeId, Vec<(GlobalNodeId, usize)>>;
+
 /// Low-level coordinator that manages a set of shards and routes operations across them.
 ///
 /// Most users should prefer the higher-level [`ShardedGraph`] facade.
@@ -329,9 +336,12 @@ fn fxhash64(data: &[u8]) -> u64 {
 pub struct ShardRouter {
     /// Direct access to the individual shards (advanced use only).
     pub(crate) shards: Vec<Shard>,
+    // Built on the first incoming traversal. Store only source ids and offsets
+    // into the authoritative outgoing lists, never copied edge properties.
+    incoming_ghosts: std::sync::OnceLock<IncomingGhosts>,
     hash_ring: ConsistentHashRing,
     /// User-provided telemetry hook (defaults to no-op).
-    telemetry: std::sync::Arc<dyn crate::Telemetry>,
+    pub(crate) telemetry: std::sync::Arc<dyn crate::Telemetry>,
 }
 
 impl std::fmt::Debug for ShardRouter {
@@ -353,6 +363,7 @@ impl ShardRouter {
         }
         Self {
             shards,
+            incoming_ghosts: std::sync::OnceLock::new(),
             hash_ring: ConsistentHashRing::new(shard_count, 150),
             telemetry: std::sync::Arc::new(crate::NoopTelemetry),
         }
@@ -458,6 +469,28 @@ impl ShardRouter {
         Ok(removed)
     }
 
+    pub(crate) fn incoming_ghosts(&self, node: GlobalNodeId) -> &[(GlobalNodeId, usize)] {
+        let index = self.incoming_ghosts.get_or_init(|| {
+            let mut index = IncomingGhosts::new();
+            for shard in &self.shards {
+                for (&local, edges) in &shard.ghost_edges {
+                    let source = GlobalNodeId {
+                        shard: shard.id,
+                        local: NodeId(local),
+                    };
+                    for (i, ghost) in edges.iter().enumerate() {
+                        index
+                            .entry(ghost.remote_target)
+                            .or_default()
+                            .push((source, i));
+                    }
+                }
+            }
+            index
+        });
+        index.get(&node).map_or(&[], Vec::as_slice)
+    }
+
     /// Full aggressive ghost-edge cleanup across the entire cluster.
     /// Walks ghost edge structures on *all* shards and removes any that
     /// point to a node that is currently marked deleted (tombstone) on its
@@ -466,6 +499,7 @@ impl ShardRouter {
     /// This is more expensive than a single-GID cleanup but guarantees
     /// a clean state. It can be called explicitly or after bulk deletes.
     pub fn cleanup_ghost_edges(&mut self) {
+        self.incoming_ghosts.take();
         let n = self.shards.len();
         for i in 0..n {
             let mut ghosts_map = std::mem::take(&mut self.shards[i].ghost_edges);
@@ -528,6 +562,7 @@ impl ShardRouter {
 
     /// Restores ghost edges from a previously saved snapshot (used by load).
     pub fn restore_ghost_edges(&mut self, data: Vec<(u16, HashMap<u32, Vec<GhostEdge>>)>) {
+        self.incoming_ghosts.take();
         for (sid, map) in data {
             if (sid as usize) < self.shards.len() {
                 self.shards[sid as usize].ghost_edges = map;
@@ -748,6 +783,7 @@ impl ShardRouter {
                 strength,
                 properties: named_props,
             };
+            self.incoming_ghosts.take();
             shard
                 .ghost_edges
                 .entry(source.local.0)
@@ -814,11 +850,8 @@ impl ShardRouter {
         all
     }
 
-    /// High-level distributed "search + traverse" with **real ghost-edge following**.
-    ///
-    /// When expansion reaches a node that has `GhostEdge`s, the router will
-    /// cross into the remote shard, fetch the target node (with caching),
-    /// and continue the traversal from there, multiplying the edge strength.
+    /// Merge text seeds across shards and traverse local and ghost edges.
+    /// BM25 statistics are shard-local. Fusion ranks use the full candidate set.
     #[expect(
         clippy::too_many_arguments,
         reason = "retain the established positional query API for callers"
@@ -833,251 +866,22 @@ impl ShardRouter {
         max_results: usize,
         weights: crate::index::FusionWeights,
     ) -> Vec<ShardedQueryResult> {
-        let seeds = self.select_seeds(text_query, None, max_seeds, property_names);
-        self.traverse_seeds(
-            seeds,
-            property_names,
-            min_strength,
-            max_depth,
-            max_results,
-            weights,
+        self.retrieve(
+            &crate::RetrievalQuery {
+                max_seeds,
+                min_strength,
+                max_depth,
+                limit: max_results,
+                weights: weights.into(),
+                ..crate::RetrievalQuery::new(text_query)
+            }
+            .require(property_names),
         )
+        .sharded()
     }
 
-    fn select_seeds(
-        &self,
-        text_query: &str,
-        phrase_gap: Option<u32>,
-        max_seeds: usize,
-        property_names: &[&str],
-    ) -> Vec<(GlobalNodeId, f64)> {
-        if max_seeds == 0 {
-            return vec![];
-        }
-        let mut seeds = Vec::new();
-        for (sid, shard) in self.shards.iter().enumerate() {
-            if property_names
-                .iter()
-                .any(|name| shard.graph.graph.properties.get_tag(name).is_none())
-            {
-                continue;
-            }
-            let hits = match phrase_gap {
-                Some(gap) => shard.graph.phrase_search(text_query, gap, max_seeds),
-                None => shard.graph.search(text_query, max_seeds),
-            };
-            for hit in hits {
-                seeds.push((
-                    GlobalNodeId {
-                        shard: ShardId(sid as u16),
-                        local: hit.node_id,
-                    },
-                    hit.score,
-                ));
-            }
-        }
-        seeds.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        seeds.truncate(max_seeds);
-        seeds
-    }
-
-    fn traverse_seeds(
-        &self,
-        seeds: Vec<(GlobalNodeId, f64)>,
-        property_names: &[&str],
-        min_strength: f64,
-        max_depth: u32,
-        max_results: usize,
-        weights: crate::index::FusionWeights,
-    ) -> Vec<ShardedQueryResult> {
-        use std::cmp::Ordering;
-        use std::collections::BinaryHeap;
-        if max_results == 0 {
-            return vec![];
-        }
-        struct Entry {
-            node: GlobalNodeId,
-            strength: f64,
-            depth: u32,
-            text_score: f64,
-            parent: Option<usize>,
-            via: Option<ShardedPathHop>,
-        }
-        impl PartialEq for Entry {
-            fn eq(&self, other: &Self) -> bool {
-                self.cmp(other) == Ordering::Equal
-            }
-        }
-        impl Eq for Entry {}
-        impl PartialOrd for Entry {
-            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-                Some(self.cmp(other))
-            }
-        }
-        impl Ord for Entry {
-            fn cmp(&self, other: &Self) -> Ordering {
-                self.strength
-                    .total_cmp(&other.strength)
-                    .then_with(|| other.depth.cmp(&self.depth))
-                    .then_with(|| self.text_score.total_cmp(&other.text_score))
-                    .then_with(|| other.node.cmp(&self.node))
-                    .then_with(|| other.parent.cmp(&self.parent))
-            }
-        }
-        let mut heap = BinaryHeap::new();
-        for (node, text_score) in seeds {
-            heap.push(Entry {
-                node,
-                strength: 1.0,
-                depth: 0,
-                text_score,
-                parent: None,
-                via: None,
-            });
-        }
-        let mut expanded: HashMap<GlobalNodeId, u32> = HashMap::new();
-        let mut paths: Vec<(Option<usize>, ShardedPathHop)> = Vec::new();
-        let mut rows = Vec::new();
-        while let Some(entry) = heap.pop() {
-            let Some(shard) = self.shards.get(entry.node.shard.0 as usize) else {
-                continue;
-            };
-            if shard.graph.is_node_deleted(entry.node.local) {
-                continue;
-            }
-            let previous = expanded.get(&entry.node).copied();
-            if previous.is_some_and(|depth| depth <= entry.depth) {
-                continue;
-            }
-            expanded.insert(entry.node, entry.depth);
-            self.telemetry.record_traversal_nodes_visited(1);
-            let tail = entry.via.map(|hop| {
-                let id = paths.len();
-                paths.push((entry.parent, hop));
-                id
-            });
-            if previous.is_none() {
-                rows.push((
-                    ShardedQueryResult {
-                        node: entry.node,
-                        text_score: entry.text_score,
-                        vector_score: 0.0,
-                        graph_strength: entry.strength,
-                        fused_score: entry.text_score * weights.text
-                            + entry.strength * weights.graph,
-                        depth: entry.depth,
-                        path: vec![],
-                        text: String::new(),
-                    },
-                    tail,
-                ));
-            }
-            if entry.depth >= max_depth {
-                continue;
-            }
-            let mut push = |node: GlobalNodeId, strength: f64, hop: ShardedPathHop| {
-                if !strength.is_finite()
-                    || !(0.0..=1.0).contains(&strength)
-                    || strength < min_strength
-                {
-                    return;
-                }
-                if self
-                    .shards
-                    .get(node.shard.0 as usize)
-                    .map_or(true, |s| s.graph.is_node_deleted(node.local))
-                {
-                    return;
-                }
-                if expanded
-                    .get(&node)
-                    .is_some_and(|&depth| depth <= entry.depth + 1)
-                {
-                    return;
-                }
-                heap.push(Entry {
-                    node,
-                    strength: entry.strength * strength,
-                    depth: entry.depth + 1,
-                    text_score: entry.text_score,
-                    parent: tail,
-                    via: Some(hop),
-                });
-            };
-            let graph = &shard.graph.graph;
-            for &eid in &graph.nodes[entry.node.local.0 as usize].outgoing {
-                let edge = &graph.edges[eid.0 as usize];
-                if property_names.iter().all(|name| {
-                    graph
-                        .properties
-                        .get_tag(name)
-                        .is_some_and(|tag| edge.properties.iter().any(|(t, _)| *t == tag))
-                }) {
-                    push(
-                        GlobalNodeId {
-                            shard: entry.node.shard,
-                            local: edge.target,
-                        },
-                        edge.strength,
-                        ShardedPathHop::Local(eid),
-                    );
-                }
-            }
-            if let Some(ghosts) = shard.ghost_edges.get(&entry.node.local.0) {
-                for ghost in ghosts {
-                    if property_names
-                        .iter()
-                        .all(|name| ghost.properties.iter().any(|(n, _)| n == name))
-                    {
-                        self.telemetry.record_remote_fetch(false);
-                        push(
-                            ghost.remote_target,
-                            ghost.strength,
-                            ShardedPathHop::CrossShard {
-                                from: entry.node,
-                                to: ghost.remote_target,
-                                strength: ghost.strength,
-                            },
-                        );
-                    }
-                }
-            }
-        }
-        // Fused order can differ from path order. Limit only after ranking;
-        // materialize paths and text only for returned rows.
-        rows.sort_by(|a, b| {
-            b.0.fused_score
-                .total_cmp(&a.0.fused_score)
-                .then_with(|| a.0.node.cmp(&b.0.node))
-        });
-        rows.truncate(max_results);
-        rows.into_iter()
-            .map(|(mut row, mut cursor)| {
-                while let Some(id) = cursor {
-                    row.path.push(paths[id].1.clone());
-                    cursor = paths[id].0;
-                }
-                row.path.reverse();
-                row.text = self.shards[row.node.shard.0 as usize]
-                    .graph
-                    .read_blob(row.node.local)
-                    .to_string();
-                row
-            })
-            .collect()
-    }
-
-    /// Hybrid "text + vector + graph" search across the sharded cluster.
-    ///
-    /// For the initial implementation we run `search_and_traverse_hybrid` independently
-    /// on each shard (using the same query vector) and then merge the top results by
-    /// fused score. This is simple and gives good results for most workloads.
-    ///
-    /// RRF ranks and PageRank centrality are computed in each shard's OWN local space,
-    /// then merged by raw fused score across shards — so centrality is per-shard, not global.
-    /// A fully cross-shard hybrid is a future enhancement.
-    ///
-    /// A fully cross-shard best-first hybrid traversal is possible in a follow-up if needed.
+    /// Hybrid retrieval with cluster-wide seed selection, path expansion,
+    /// fusion and optional PageRank. Paths include local and ghost hops.
     #[expect(
         clippy::too_many_arguments,
         reason = "retain the established positional query API for callers"
@@ -1093,53 +897,19 @@ impl ShardRouter {
         max_results: usize,
         weights: crate::index::HybridWeights,
     ) -> Vec<ShardedQueryResult> {
-        let mut all_results: Vec<ShardedQueryResult> = Vec::new();
-
-        for (shard_idx, shard) in self.shards.iter().enumerate() {
-            let local_results = shard.graph.search_and_traverse_hybrid(
-                text_query,
-                vector,
+        self.retrieve(
+            &crate::RetrievalQuery {
                 max_seeds,
-                property_names,
                 min_strength,
                 max_depth,
-                max_results,
-                weights.clone(),
-            );
-
-            for cr in local_results {
-                // Convert local CombinedResult into ShardedQueryResult
-                let gnode = GlobalNodeId {
-                    shard: ShardId(shard_idx as u16),
-                    local: cr.graph_result.node_id,
-                };
-
-                // Build a minimal path (single shard for now)
-                // For the current per-shard hybrid implementation we return an empty path.
-                // A richer path reconstruction can be added later.
-                let path: Vec<ShardedPathHop> = Vec::new();
-
-                all_results.push(ShardedQueryResult {
-                    node: gnode,
-                    text_score: cr.text_score,
-                    vector_score: cr.vector_score,
-                    graph_strength: cr.graph_strength,
-                    fused_score: cr.fused_score,
-                    depth: cr.graph_result.depth,
-                    text: cr.text.to_string(),
-                    path,
-                });
+                limit: max_results,
+                vector,
+                weights,
+                ..crate::RetrievalQuery::new(text_query)
             }
-        }
-
-        // Global re-rank across shards
-        all_results.sort_by(|a, b| {
-            b.fused_score
-                .partial_cmp(&a.fused_score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        all_results.truncate(max_results);
-        all_results
+            .require(property_names),
+        )
+        .sharded()
     }
 
     /// Standalone vector similarity search across all shards.
@@ -1698,17 +1468,19 @@ impl ShardedGraph {
         max_depth: u32,
         max_results: usize,
     ) -> Vec<ShardedQueryResult> {
-        let seeds = self
-            .router
-            .select_seeds(phrase, Some(max_gap), max_seeds, property_names);
-        self.router.traverse_seeds(
-            seeds,
-            property_names,
-            min_strength,
-            max_depth,
-            max_results,
-            crate::index::FusionWeights::default(),
+        self.retrieve(
+            &crate::RetrievalQuery {
+                max_seeds,
+                min_strength,
+                max_depth,
+                limit: max_results,
+                phrase_gap: Some(max_gap),
+                weights: crate::FusionWeights::default().into(),
+                ..crate::RetrievalQuery::new(phrase)
+            }
+            .require(property_names),
         )
+        .sharded()
     }
 
     // Background maintenance is implemented by the MaintenanceHandle type

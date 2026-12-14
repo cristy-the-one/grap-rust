@@ -1,0 +1,16 @@
+{
+  "channel": "can0",
+  "reset_id": "700",
+  "memory": {
+    "period_us": 100000,
+    "phase_us": 10000,
+    "trigger": "dark",
+    "max_qualify_us": 600000,
+    "release_values": [80]
+  },
+  "inputs": {
+    "dark": {"signal": "Environment.AmbientLux", "op": "le", "value": 50, "max_gap_us": 110000},
+    "override": {"signal": "Lighting.Lamps", "op": "eq", "value": 0, "max_gap_us": 110000}
+  },
+  "output": {"signal": "Display.Night", "op": "eq", "value": 1, "max_gap_us": 110000}
+}

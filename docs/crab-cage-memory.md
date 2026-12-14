@@ -12,10 +12,14 @@ cargo test --example crab_memory
 ```
 
 It indexes `journal.jsonl` and the available `work/<hash>.rs` programs, links
-candidates through shared diagnostic codes, and combines BM25 seed retrieval
+candidates through shared diagnostic codes or failed case IDs, and combines BM25 seed retrieval
 with graph traversal. Results carry the run path, journal line, candidate hash,
 source path and recorded status. Missing source files leave metadata searchable.
-A crash fragment at the end is ignored; malformed complete lines are errors.
+For wrong answers, search by case ID, input, expected output or actual output.
+A match can lead to other candidates that failed the same case in this run.
+Older records without a failure field remain searchable. The importer streams
+journal lines and ignores a torn final record, even mid-UTF-8 character.
+Malformed complete lines are errors.
 No model, embeddings, network service or new dependencies are needed.
 
 A candidate hash is accepted only when it is exactly 16 hexadecimal characters.
@@ -28,9 +32,20 @@ Search relevance does not strengthen that claim. Re-evaluate retrieved regions
 against the current nugget and prove any promoted candidate with rustc. Do not
 copy an entire saved program into a replacement region.
 
-This is a working integration example, not an automatic proposer or a persistent
-memory service. It rebuilds its index on each invocation. Before integrating it
-into proposal generation, measure solved tasks per wall-clock budget against
-the same seeds and models without retrieval. Persist and incrementally refresh
-the graph only if that experiment shows a benefit. Keep Grap out of Lust: its
-indexing and extraction dependencies do not belong in a compiler's edit loop.
+## Export recurring mistakes for a local model
+
+Run this once in Grap for a trusted pass-all run. Use UTF-8 output.
+
+    cargo run --quiet --example crab_memory -- /path/to/old-run --failures-json > failures.json
+
+The exporter follows each failed case's edges to its candidates. It counts
+identical tuples of case ID, input, expected output and actual output in a
+stable order. Schema 1 contains a failures array with count and failure on
+each row. These are counts of recorded first failures, not all failed tests.
+The export includes case data. It omits source, notes, scores and paths.
+No work files are read in this mode.
+
+Use the file with Crab Cage's optional --failure-memory flag. The consumer
+checks the current cases and sends a bounded selection to the local model.
+Run all gates again on each proposal. Grap stays outside the compiler and
+the evaluation loop.

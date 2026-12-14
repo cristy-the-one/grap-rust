@@ -1,0 +1,16 @@
+VERSION "Synthetic light request chain"
+
+NS_ :
+
+BS_:
+
+BU_: Sensor Gateway Display Recorder
+
+BO_ 513 Environment: 2 Sensor
+ SG_ AmbientLux : 4|12@1+ (0.5,0) [0|2047.5] "lx" Gateway
+
+BO_ 533 Relay: 1 Gateway
+ SG_ NightRequest : 7|1@0+ (1,0) [0|1] "" Display
+
+BO_ 800 Display: 1 Display
+ SG_ Night : 2|1@1+ (1,0) [0|1] "" Recorder

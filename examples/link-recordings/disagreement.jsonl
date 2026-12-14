@@ -1,0 +1,3 @@
+{"run":"repeat","us":100000,"event":"miss","output":0}
+{"run":"repeat","us":200000,"event":"miss","output":0}
+{"run":"repeat","us":300000,"event":"miss","output":0}

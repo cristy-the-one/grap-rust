@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "project": "Display pipeline",
+  "checks": [
+    {
+      "id": "resume",
+      "requirement": "UI-01",
+      "kind": "after_yield",
+      "ordering": "causal",
+      "claim": "A task that yields must resume on its previous thread."
+    },
+    {
+      "id": "engine",
+      "requirement": "UI-02",
+      "kind": "ownership",
+      "ordering": "causal",
+      "claim": "Each dispatch must use the engine assigned at task creation."
+    },
+    {
+      "id": "delivery",
+      "requirement": "UI-03",
+      "kind": "fifo",
+      "ordering": "causal",
+      "claim": "Deliver every queued update in insertion order, including repeated values."
+    },
+    {
+      "id": "progress",
+      "requirement": "UI-04",
+      "kind": "progress",
+      "ordering": "causal",
+      "claim": "While a task waits, its worker must be available to execute another task."
+    }
+  ]
+}

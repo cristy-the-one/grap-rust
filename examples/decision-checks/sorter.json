@@ -1,0 +1,8 @@
+{
+  "question": "Which conveyor receives the parcel?",
+  "cases": {
+    "standard": {"inputs": {"width_mm": 400, "label": "white"}, "expected": "lane A"},
+    "wide": {"inputs": {"width_mm": 401, "label": "white"}, "expected": "lane B"},
+    "blue": {"inputs": {"width_mm": 400, "label": "blue"}, "expected": "lane A"}
+  }
+}

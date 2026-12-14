@@ -1,0 +1,18 @@
+{
+  "deadline_us": 125000,
+  "max_regression_us": 0,
+  "max_load_pct": {"gateway": 20, "can0": 2, "panel": 6, "panel_aux": 6},
+  "minimize": ["edits", "cpu_us_per_s", "worst_us", "bus_us_per_s"],
+  "tasks": {
+    "publish": {"period_us": [50000, 25000, 20000, 10000]},
+    "render": {
+      "period_us": [100000, 50000, 20000],
+      "phase_us": {"from": 5000, "through": 25000, "step": 10000},
+      "priority": [2, 0],
+      "cpu": ["panel", "panel_aux"]
+    }
+  },
+  "background": {
+    "graphics": {"phase_us": [75250, 76000]}
+  }
+}

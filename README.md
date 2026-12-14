@@ -2,7 +2,272 @@
 
 **A Rust-native, read-optimized knowledge graph engine for interconnected text documents.**
 
-grap is built for the specific workload of *storing rich text nodes* and *retrieving them by traversing property-weighted relationships* with excellent pruning and hybrid text+graph ranking.
+Search for a passage, follow typed relationships in either direction and inspect
+the evidence behind each hit. The same Rust engine handles local and sharded
+graphs, including paths that cross shards.
+
+Start with the [Rust quick start](#quick-start) or [Python bindings](#python-bindings-pygrap)
+to embed the graph. For an engineering question, choose the evidence you have.
+
+| What you have | What you want to find out | Start here |
+| --- | --- | --- |
+| A graph or a failed case | Which paths explain a match? | [Trace search results](#trace-search-results) |
+| A requirement and execution logs | Which behavior did the tests actually check? | [Check execution evidence](#check-execution-evidence) |
+| A code change | Which tests would catch a regression? | [Assess test effectiveness](#assess-test-effectiveness) |
+| A partial specification | What rule or state is missing? | [Infer controller behavior](#infer-controller-behavior) |
+| Timed measurements | Which inputs, hidden conditions or tasks explain a response? | [Learn from recordings](#learn-from-recordings) |
+| A candidate design | Which changes meet the deadline under load? | [Compare schedules](#compare-schedules) |
+| Competing explanations | Which measurement would change the decision? | [Plan experiments](#plan-experiments) |
+
+## Trace search results
+
+**Try a traceability question** with `cargo run --example traceability`.
+Which tests verify a 300 ms heartbeat requirement? The example finds the
+299 ms and 300 ms cases and excludes a note that merely mentions the requirement.
+It uses synthetic data and runs without a model or a service.
+
+The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
+including ranking changes and the limits of sharded text scoring.
+
+**Follow a failed case** through [Crab Cage runs](docs/crab-cage-memory.md).
+Search by expected or actual output, find other attempts that failed the
+same case and export recurring counterexamples from the journal.
+
+## Check execution evidence
+
+**Inspect test results** with the [evidence guide](docs/evidence.md).
+Trace one requirement through test definitions to CI results, compare cached
+and executed runs, or inspect a signal across separate AUTOSAR configurations.
+
+**Draft checks from requirements** with
+`python scripts/trace_evidence.py examples/requirements.txt --discover --requirement BUS-01`.
+The [discovery guide](docs/evidence.md#discover-candidate-checks) shows how to
+review guard combinations, probe numeric limits and compare inputs with test runs.
+The plain text example needs only Python 3.11 or newer.
+
+**Find disagreements** with the [contradiction review](docs/evidence.md#look-for-contradictions).
+Compare a requirement's numeric rule with a Rust setter, a pytest assertion
+and any recorded outcome at the same input. Inspect the specific values and
+source lines behind each finding.
+
+**Replay the heartbeat tests** with
+`python scripts/trace_evidence.py examples/heartbeat-events.json --temporal --profile examples/heartbeat-rules.json`.
+See the exact events that distinguish 299 ms from 300 ms. The
+[temporal guide](docs/temporal.md) also shows how to record a Rust run, inject
+five faults, and review FIFO, timing, task ownership and pool recovery.
+
+**Generate probes for missing observations** with the
+[instrumentation guide](docs/instrumentation.md). Build an instrumented copy
+of a Rust controller, replay its warning or queue behavior, and use the result
+to decide what to record next. A verified ZIP can also produce a source-linked
+capture plan and a pytest collector for supported timing and concurrency tests.
+
+**Follow a task across workers** with the [causal replay guide](docs/causal.md).
+The three-thread example shows how two channel transfers establish a wrong-engine
+dispatch. Leave out one transfer and Grap identifies the missing evidence.
+
+## Assess test effectiveness
+
+**Generate a failing test** with the [guided search walkthrough](docs/guided-search.md).
+The watchdog passes its smoke test. Grap tries new heartbeat histories, finds
+an early warning after rearming and reduces the failure to six calls. Replay
+those calls against a corrected controller with `--regress`.
+
+**Measure which defects your tests catch** with [mutation testing](docs/mutation-testing.md).
+The link monitor's smoke test detects three of six source changes. Generated
+histories catch two more. Compare the remaining warning change with an explicit
+post-disarm rule, then save the two histories that detect all six changes.
+
+**Trace a change across a Cargo project** with the [impact guide](docs/cargo-impact.md).
+Start at a Git change or a Rust source line. Follow callers to requirements
+and test definitions, check which paths execute, then measure which tests
+detect altered behavior. The walkthrough uses Grap's own ranking code.
+
+**Catch a weaker test on a green build** with the
+[verification regression guide](docs/verification-regressions.md). Replace a
+numerical assertion with a finiteness check. The tests pass, yet two edits
+that used to fail now pass on the fusion path. Inspect the old assertion
+alongside the two new runs, or compare saved runs without rebuilding.
+
+**Recover a lost assertion** with the [verification repair guide](docs/verification-repair.md).
+Grap builds a focused Rust test from the earlier fixture and checks it
+against the current implementation and the escaped edits. A repeated failure
+on the original build gets a separate report for investigation.
+
+**Challenge a requirement with no earlier test** using [executable laws](docs/executable-laws.md).
+Grap derives expected scores from fractions and checks how results change
+when the inputs are rearranged. The first run exposed a real search error.
+Three tied candidates could return the wrong winner on a one-result page.
+The same workflow checks integer limits on a Rust library with an empty test list.
+
+Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
+in Grap. A four-event replay showed how a graph containing `beta` could
+return a hit for `alpha` instead.
+
+## Infer controller behavior
+
+**Reduce a stateful failure to a replayable test** with the
+[state machine guide](docs/state-machines.md). Start with a timer that warns
+early after a restart. Use [state diagnosis](docs/diagnosis.md) to trace
+the stale pulse to its last assignment and compare potential resets across
+all 81 histories. [Ask what happens while disarmed](docs/distinguish.md)
+to find the single sample time that separates two passing fixes in this experiment.
+Then [test the proposed answer across histories and delays](docs/generalize.md).
+The timer shows why a reset that passes one extra case can still warn while off.
+
+**Infer a smaller controller** with [state synthesis](docs/synthesis.md).
+Grap learns a timestamp rule from timed histories, compiles competing Rust
+implementations and checks each twice. Two designs pass all 185 cases.
+A pulse before the first arm reveals the next unanswered question.
+
+**Check every modeled history** with [controller proofs](docs/controller-proofs.md).
+In a sparser model, 81 passing cases hide failures at events 62 and 92.
+Grap replays both on compiled Rust, refines its search, then emits a
+certificate for the next design. Restoring one missing timing boundary
+shows exactly where that guarantee ends.
+
+**Find missing requirements** with [specification adequacy](docs/specification-adequacy.md).
+Six certified timers disagree outside the sparse table. Grap rediscovers
+the missing 99 µs boundary and finds four questions that separate all 15
+pairs. Compare their answers with the original build and try a proposed
+answer in a separate suite.
+
+**Decide one requirement at a time** in a [requirements interview](docs/interview.md).
+Answer a question, exclude an inadmissible sequence or pause. Grap checks
+the updated laws and asks the next question using newly certified designs.
+Saying the timer should stay quiet at startup leads to a question about
+early pulses. Requiring a warning leads to a question about time zero.
+
+**Turn answers into candidate rules** with [requirement induction](docs/induction.md).
+Four quiet answers support a rule about sampling while disarmed. They
+still allow two timers that warn after 11 µs and 100 µs respectively.
+Grap builds both, finds where they disagree and tests the boundaries on Rust.
+
+**Find the deadline** with a [deadline interview](docs/deadlines.md).
+The same timer logic admits 90 integer cutoffs. A sample 55 µs after arming
+splits them 45 to 45. Grap can identify any one of them in at most seven
+binary answers and show when an excluded delay makes that impossible.
+
+**Infer structure and timing together** with a [joint interview](docs/joint.md).
+One sample after disarming can rule out a state update and narrow two
+deadlines. Grap distinguishes all 539 programs in the sparse timer example
+in nine or ten answers, then finds a smallest set of answers to keep.
+
+**Recover from an unexpected answer** with [`--joint` and `--recover`](docs/recovery.md).
+An answer outside every prediction can reveal a missing controller
+structure. Grap searches again, checks for contradictory requirements and
+can isolate the histories that its controller models cannot express.
+
+**Learn independent clocks and mode-dependent deadlines** with
+[`--timed` or `--expand`](docs/timed.md). A feed resets silence while
+session time keeps running. On the restart timer, three histories that
+defeat a single threshold lead to 4,050 programs that Grap can distinguish
+in at most 13 questions.
+
+**Discover when an event changes state** with [guarded updates](docs/guarded.md).
+A timer acknowledges every feed identically. Grap asks when it expires
+to tell which feeds actually restarted it. A reset can depend on elapsed
+time, a mode bit or the order of two timestamps.
+
+**Learn qualification and recovery together** with [paired timed transitions](docs/composed.md).
+Grap finds six ways to satisfy the fault monitor's 139 histories. Three
+questions distinguish a 5 µs qualification delay and a 7 µs recovery
+delay. A second example learns a relay cycle in which each transition
+starts the other timer.
+
+**Discover states that a controller never reports** with
+[hidden-state inference](docs/hidden.md). The first two missed frames
+both return zero. One more miss reveals how much history matters.
+Grap learns a five-state link watcher, checks ten pairs of histories
+that force those states apart and asks two questions about recovery.
+
+## Learn from recordings
+
+**Learn from recordings without a specification** with the
+[trace learning guide](docs/learn-traces.md). Eleven runs leave three
+possible recovery thresholds. Grap proposes two experiments before it
+sees the held-out CAN capture. Inspect the two frames that select
+50,000 µs, export the Rust controllers, or trace a contradictory
+observation back to the original rows. The core workflow needs only Python.
+
+**Discover hidden variables** with the
+[context search](docs/hidden-variables.md). A queue defers some jobs after
+two retries. Economy mode and backlog predict the same outcomes until
+Grap proposes changing one of them alone. See which measurement survives
+the test, or find the fewest possible startup modes when identical input
+histories produce different answers.
+
+**Compare signals carried by different CAN messages** with
+[asynchronous signal analysis](docs/signal-delays.md). Ambient light
+and lamp status initially agree, leaving four possible rules for display
+night mode. Grap proposes two experiments, checks the held-out frames
+and shows which samples constrain the delay. A missing frame can leave
+an explanation unresolved.
+
+**Find out what a controller remembers** from
+[asynchronous CAN recordings](docs/signal-memory.md). A display activates
+after 500 ms in low light. Interrupt the darkness for one cycle and
+observe whether the count restarts. Grap searches for a shortest input
+sequence, highlights which readings matter and traces the remaining
+release thresholds back to measured brightness values.
+
+**Infer the task clock** when the period and phase are unknown. A
+[CAN timing example](docs/signal-clock.md) shows why a 50 ms task and a
+100 ms task can look identical. Grap proposes a pulse that separates
+them, checks it against independent captures and shows the remaining
+period and phase combinations at different jitter limits.
+
+**Reconstruct a signal path across ECUs** with the
+[distributed execution guide](docs/signal-chain.md). The same display
+readings fit a direct path and a path with a 20 ms processing task.
+Grap finds a relay measurement that separates them, traces the input
+sample behind each result and shows where a 124.999 ms delay accumulates.
+
+**Find out which message an ECU read** with the
+[delivery policy guide](docs/signal-delivery.md). Compare latest values,
+stale reads, FIFO overflow and periodic message loss. Two policies agree
+forever after 45 ms. One reading at 6 ms after reset separates them.
+
+## Compare schedules
+
+**Test a redesign against the same input** with the
+[counterfactual timing guide](docs/what-if.md). Halving a task period
+saves 100 ms on one recorded step and only 10 ms in the worst case.
+Grap checks each surviving chain and gives a test for any slowdown.
+
+**Check CPU and bus contention** with the [resource scheduling guide](docs/resource-scheduling.md).
+A display job misses its deadline at just 4.2% processor load. Moving
+one competing job by 750 µs restores the deadline with the same load.
+Grap traces the interruption and compares seven design changes.
+
+**Find a schedule that meets a deadline** with the
+[architecture synthesis guide](docs/architecture-synthesis.md). Grap checks
+288 combinations of periods, phases, priorities and CPU assignments.
+Fifteen meet the 125 ms target under load. The review shows what each
+edit fixes and how much CPU time a faster response would cost.
+
+## Plan experiments
+
+**Check whether an answer changes for the right reason** with the
+[decision review](docs/decision-checks.md). Compare one input at a time,
+find the conditions that reverse a result and choose the least costly
+measurements that settle a disagreement. Try a release policy, a parcel
+sorter or an existing schedule. The [paired experiment](docs/geometric-reasoner-review.md#what-the-method-caught-in-grap)
+also exposes a missing retrieval filter even when all original queries pass.
+
+**Find out how much evidence a conclusion needs** with the
+[uncertainty guide](docs/uncertainty.md). Allow for imprecise measurements
+and faulty sources, find the cheapest next test and see which readings
+would have to be wrong to reverse a prediction. In the scheduling example,
+8 of 288 designs meet the limits under all three workloads.
+
+**Investigate a result that no model explains** with the
+[missing conditions guide](docs/missing-conditions.md). Grap proposes
+small rule changes and chooses a test to distinguish them. Follow a
+parcel through two rounds of experiments, including one that rules
+out every initial explanation.
+
+## Architecture and project history
 
 Its architecture starts with [`core_graph_design.md`](./core_graph_design.md).
 The current [engine contracts and measured improvements](docs/engine-improvement-2026-09.md)

@@ -1,0 +1,19 @@
+{
+  "tasks": {
+    "sample": {"cpu": "gateway", "priority": 1, "cost_us": 350},
+    "process": {"cpu": "gateway", "priority": 2, "cost_us": 1300},
+    "publish": {"cpu": "gateway", "priority": 3, "cost_us": 300},
+    "render": {"cpu": "panel", "priority": 2, "cost_us": 600, "deadline_us": 2000}
+  },
+  "buses": {
+    "can0": 500000
+  },
+  "frames": {
+    "publish": {"bus": "can0", "priority": 533, "bits": 130, "deadline_us": 400}
+  },
+  "background": {
+    "diagnostics": {"cpu": "gateway", "priority": 0, "period_us": 20000, "phase_us": 2100, "cost_us": 1000},
+    "graphics": {"cpu": "panel", "priority": 1, "period_us": 100000, "phase_us": 75250, "cost_us": 3000},
+    "status": {"bus": "can0", "priority": 768, "period_us": 50000, "phase_us": 30580, "bits": 130}
+  }
+}

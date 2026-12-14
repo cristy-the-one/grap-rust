@@ -271,6 +271,7 @@ The namespace is the same for all of 4.x and says nothing about the release. Rea
 `xsi:schemaLocation` and take the schema file name:
 
 - `AUTOSAR_4-2-2.xsd` style → `4.2.2` (replace `-` with `.`).
+- The strict variant `AUTOSAR_4-0-3_STRICT.xsd` also records the numeric release `4.0.3`.
 - Five-digit style → table: `00042` R17-03 · `00043` R17-10 · `00044` 4.3.1 · `00045` R18-03 ·
   `00046` 4.4.0 · `00047` R19-03 · `00048` 4.5.0 · `00049` R20-11 · `00050` R21-11 ·
   `00051` R22-11 · `00052` R23-11 · `00053` R24-11 · `00054` R25-11.

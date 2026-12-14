@@ -46,6 +46,11 @@ g = pygrap.IndexedKnowledgeGraph("my-graph")
 
 ## Main Classes
 
+Both graph types accept `graph.retrieve(pygrap.RetrievalQuery(...))` and return
+a dictionary with `hits` and `stats`. Each hit includes a seed, channel scores,
+ranks and the exact edge path. See the [retrieval guide](../../docs/retrieval.md)
+for incoming links, typed predicates and candidate budgets.
+
 ### `IndexedKnowledgeGraph`
 The primary high-level API for a single (possibly on-disk) graph.
 

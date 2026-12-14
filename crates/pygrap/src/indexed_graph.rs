@@ -418,6 +418,34 @@ impl IndexedKnowledgeGraph {
         Ok(results.into_iter().map(TraversalResult::from).collect())
     }
 
+    /// Match all typed paths from an exact node. Returns paths and per-step widths.
+    /// Raises GraphError on a missing start or if the hop budget would be exceeded.
+    #[pyo3(signature = (start, steps, *, max_hops=100_000))]
+    fn trace_paths<'py>(
+        &self,
+        py: Python<'py>,
+        start: u32,
+        steps: Vec<crate::retrieval::PathStep>,
+        max_hops: usize,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let steps: Vec<_> = steps.into_iter().map(|s| s.0).collect();
+        let report = py
+            .allow_threads(|| self.inner.trace_paths(NodeId(start), &steps, max_hops))
+            .map_err(to_py_err)?;
+        crate::retrieval::paths_to_python(py, report, |node| node.0)
+    }
+
+    /// Retrieve a dictionary containing ranked hits, per-hop evidence and query stats.
+    fn retrieve<'py>(
+        &self,
+        py: Python<'py>,
+        query: &crate::retrieval::RetrievalQuery,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let request = query.request();
+        let report = py.allow_threads(|| self.inner.retrieve(&request));
+        crate::retrieval::to_python(py, report, |node| node.0)
+    }
+
     /// Perform hybrid text + graph search.
     #[pyo3(signature = (
         query,
@@ -429,6 +457,10 @@ impl IndexedKnowledgeGraph {
         text_weight = 0.5,
         graph_weight = 0.5,
     ))]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "preserve the public Python positional and keyword search arguments"
+    )]
     fn search_and_traverse(
         &self,
         py: Python<'_>,
@@ -488,7 +520,7 @@ impl IndexedKnowledgeGraph {
     /// and fused using the supplied weights.
     ///
     /// If `traversal_weight_property` is set to a property name (e.g. `"confidence"`),
-    /// edges that carry that property will be prioritised during BFS expansion.
+    /// edges that carry that property will be prioritised during best-first expansion.
     #[pyo3(signature = (
         query,
         vector = None,
@@ -505,6 +537,10 @@ impl IndexedKnowledgeGraph {
         fusion_mode = String::from("rrf"),
         rrf_k = 60.0,
     ))]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "preserve the public Python positional and keyword search arguments"
+    )]
     fn search_and_traverse_hybrid(
         &self,
         py: Python<'_>,
@@ -756,6 +792,7 @@ impl IndexedKnowledgeGraph {
     }
 
     /// On exit, try to save the graph if it has a path.
+    #[pyo3(signature = (_exc_type=None, _exc_value=None, _traceback=None))]
     fn __exit__(
         &mut self,
         py: Python<'_>,

@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "project": "timer",
+  "laws": [
+    {
+      "id": "every_two",
+      "kind": "state_machine",
+      "requirement": "TIMER",
+      "driver": "library",
+      "initial": "q0",
+      "terminal": ["done"],
+      "depth": 2,
+      "transitions": [
+        {"from": "q0", "event": "arm", "after_us": 1, "to": "q1", "expect": 0},
+        {"from": "q1", "event": "arm", "after_us": 1, "to": "q0", "expect": 0},
+        {"from": "q1", "event": "sample", "after_us": 1, "to": "done", "expect": 1},
+        {"from": "q0", "event": "disarm", "after_us": 1, "to": "done", "expect": 0},
+        {"from": "q0", "event": "pulse", "after_us": 1, "to": "done", "expect": 0}
+      ]
+    },
+    {
+      "id": "every_three",
+      "kind": "state_machine",
+      "requirement": "TIMER",
+      "driver": "library",
+      "initial": "q0",
+      "terminal": ["done"],
+      "depth": 3,
+      "transitions": [
+        {"from": "q0", "event": "arm", "after_us": 1, "to": "q1", "expect": 0},
+        {"from": "q1", "event": "arm", "after_us": 1, "to": "q2", "expect": 0},
+        {"from": "q2", "event": "arm", "after_us": 1, "to": "q0", "expect": 0},
+        {"from": "q2", "event": "sample", "after_us": 1, "to": "done", "expect": 0},
+        {"from": "q0", "event": "disarm", "after_us": 1, "to": "done", "expect": 0},
+        {"from": "q0", "event": "pulse", "after_us": 1, "to": "done", "expect": 0}
+      ]
+    }
+  ]
+}

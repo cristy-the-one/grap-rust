@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "project": "kyron",
+  "checks": [
+    {
+      "id": "worker-progress",
+      "requirement": "comp_req__kyron_runtime__sleep",
+      "text_sha256": "6805fa3cd0ecc14338c51bfd358c12f2da0a4823fefa7577a7ff0bfbbedfacbd",
+      "kind": "progress",
+      "claim": "Observe another task running on the sleeping task's worker before it wakes.",
+      "ordering": "causal"
+    },
+    {
+      "id": "channel-order",
+      "requirement": "comp_req__kyron_runtime__spsc_channel",
+      "text_sha256": "01076b136234c73ac6eced94aaf7ad043dcbb43183a7647fcde5d0bd25254f67",
+      "kind": "fifo",
+      "claim": "Compare sends with receives in order, preserving repeated values.",
+      "ordering": "causal"
+    },
+    {
+      "id": "local-order",
+      "requirement": "comp_req__kyron_runtime__fifo_task_queue",
+      "text_sha256": "ae2f20279a56666cf73c3364a2ac0b09aca5507016fea9aa8c0c74db0618d6b5",
+      "kind": "fifo",
+      "claim": "Compare successful enqueues with dispatches on one local worker queue.",
+      "ordering": "causal"
+    },
+    {
+      "id": "engine-ownership",
+      "requirement": "comp_req__kyron_runtime__multi_engine",
+      "text_sha256": "c55ac91a0c378a76ac88e5c368a79d5cd5cc6687824fa1548876382fc344f88c",
+      "kind": "ownership",
+      "claim": "Every task dispatch stays on its original execution engine.",
+      "ordering": "causal"
+    },
+    {
+      "id": "dedicated-resume",
+      "requirement": "comp_req__kyron_runtime__dedicated_locality",
+      "text_sha256": "36fbf8fabbbbf7e8105f8059237d62f756f3896de3bab76b12a1133eb42ad820",
+      "kind": "after_yield",
+      "claim": "A task resumes on the same dedicated thread after yielding.",
+      "ordering": "causal"
+    }
+  ]
+}

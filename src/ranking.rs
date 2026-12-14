@@ -31,6 +31,17 @@ pub struct FusedNode {
 /// Default RRF smoothing constant. Higher → less top-heavy.
 pub const DEFAULT_RRF_K: f64 = 60.0;
 
+pub(crate) fn rrf_term(weight: f64, k: f64, rank: u32) -> f64 {
+    weight / (k + f64::from(rank))
+}
+
+pub(crate) fn rrf_score(terms: &mut [f64]) -> f64 {
+    // Floating-point addition depends on iteration order. Equal multisets of
+    // contributions must tie before ordering by node ID or truncating a page.
+    terms.sort_unstable_by(f64::total_cmp);
+    terms.iter().sum()
+}
+
 /// Weighted Reciprocal Rank Fusion.
 ///
 /// Each channel contributes `weight / (k + rank)` (1-based rank) to each node
@@ -47,25 +58,36 @@ pub const DEFAULT_RRF_K: f64 = 60.0;
 /// # Returns
 /// A `Vec<FusedNode>` sorted descending by fused score.
 pub fn rrf_fuse(channels: &[RankedChannel], k: f64) -> Vec<FusedNode> {
-    let mut accum: HashMap<NodeId, FusedNode> = HashMap::new();
-    for ch in channels {
+    let mut accum: HashMap<NodeId, Vec<(usize, u32)>> = HashMap::new();
+    for (index, ch) in channels.iter().enumerate() {
         let mut seen = HashSet::with_capacity(ch.ranked.len());
         for &nid in &ch.ranked {
             if !seen.insert(nid) {
                 continue;
             }
-            let rank1 = seen.len() as u32;
-            let contribution = ch.weight / (k + rank1 as f64);
-            let entry = accum.entry(nid).or_insert_with(|| FusedNode {
-                node: nid,
-                score: 0.0,
-                ranks: Vec::new(),
-            });
-            entry.score += contribution;
-            entry.ranks.push((ch.name, rank1));
+            accum
+                .entry(nid)
+                .or_default()
+                .push((index, seen.len() as u32));
         }
     }
-    let mut out: Vec<FusedNode> = accum.into_values().collect();
+    // Keep diagnostics in input order. Reuse one buffer for the numeric terms.
+    let mut terms = Vec::new();
+    let mut out = Vec::with_capacity(accum.len());
+    for (node, positions) in accum {
+        terms.clear();
+        let mut ranks = Vec::with_capacity(positions.len());
+        for (index, rank) in positions {
+            let ch = &channels[index];
+            terms.push(rrf_term(ch.weight, k, rank));
+            ranks.push((ch.name, rank));
+        }
+        out.push(FusedNode {
+            node,
+            score: rrf_score(&mut terms),
+            ranks,
+        });
+    }
     out.sort_by(|a, b| {
         b.score
             .partial_cmp(&a.score)
@@ -84,10 +106,9 @@ pub fn pagerank(g: &KnowledgeGraph, mask: Option<u64>, damping: f64, iters: u32)
     let live: Vec<bool> = (0..n_total)
         .map(|i| !g.is_node_deleted(NodeId(i as u32)))
         .collect();
-    let live_count = live.iter().filter(|&&b| b).count().max(1) as f64;
 
     // Build outgoing adjacency honoring the optional mask.
-    let mut out: Vec<Vec<u32>> = vec![Vec::new(); n_total];
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); n_total];
     for (i, edge) in g.all_edges().iter().enumerate() {
         if let Some(m) = mask {
             if !edge.matches_mask(m) {
@@ -97,10 +118,22 @@ pub fn pagerank(g: &KnowledgeGraph, mask: Option<u64>, damping: f64, iters: u32)
         let (s, t) = g.edge_endpoints(EdgeId(i as u32));
         let (s, t) = (s.0 as usize, t.0 as usize);
         if live[s] && live[t] {
-            out[s].push(t as u32);
+            out[s].push(t);
         }
     }
 
+    pagerank_from_edges(&live, &out, damping, iters)
+}
+
+/// Iterate over a single live topology, including any cross-shard links.
+pub(crate) fn pagerank_from_edges(
+    live: &[bool],
+    out: &[Vec<usize>],
+    damping: f64,
+    iters: u32,
+) -> Vec<f64> {
+    let n_total = live.len();
+    let live_count = live.iter().filter(|&&b| b).count().max(1) as f64;
     let base = (1.0 - damping) / live_count;
     let mut rank: Vec<f64> = live
         .iter()
@@ -119,7 +152,7 @@ pub fn pagerank(g: &KnowledgeGraph, mask: Option<u64>, damping: f64, iters: u32)
             } else {
                 let share = rank[i] / out[i].len() as f64;
                 for &t in &out[i] {
-                    next[t as usize] += share;
+                    next[t] += share;
                 }
             }
         }
@@ -151,6 +184,7 @@ mod tests {
             ranked: vec![NodeId(1), NodeId(3)],
         };
         let fused = rrf_fuse(&[ch_a, ch_b], 60.0);
+        assert_eq!(fused.len(), 3);
         assert_eq!(fused[0].node, NodeId(1)); // consensus wins
         assert!(fused[0].score > fused[1].score);
     }
@@ -168,6 +202,7 @@ mod tests {
             ranked: vec![NodeId(8)],
         };
         let fused = rrf_fuse(&[strong, weak], 60.0);
+        assert_eq!(fused.len(), 2);
         assert_eq!(fused[0].node, NodeId(7));
     }
 

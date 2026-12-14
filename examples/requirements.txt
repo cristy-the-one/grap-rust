@@ -1,0 +1,7 @@
+[BUS-01] When ignition is on and the bus is awake, the controller shall acknowledge a request within 50 ms.
+
+[BUS-02] Unless SERVICE or FACTORY, the controller shall not change the stored identifier.
+
+[BUS-03] The controller shall accept a buffer size in the range 4 to 16.
+
+[BUS-04] The user manual shall describe the recovery procedure for a lost acknowledgement.

@@ -1,0 +1,12 @@
+{
+  "channel": "can0",
+  "reset_id": "710",
+  "sample_id": "711",
+  "event_byte": 0,
+  "output_byte": 1,
+  "signed": true,
+  "events": {
+    "01": "miss",
+    "02": "good"
+  }
+}

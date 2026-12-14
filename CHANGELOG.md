@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Engineering analysis
+
+- [Trace search results](docs/retrieval.md) across local and sharded graphs in Rust, Python, the CLI and MCP. Search [Crab Cage failures](docs/crab-cage-memory.md) by recorded input or response and export recurring counterexamples.
+- [Check execution evidence](docs/evidence.md) against requirements, replay [timed](docs/temporal.md) and [concurrent](docs/causal.md) events, and [instrument Rust code](docs/instrumentation.md) to fill gaps.
+- [Measure test effectiveness](docs/mutation-testing.md), [trace Cargo changes](docs/cargo-impact.md) and [recover assertions](docs/verification-repair.md) that stopped detecting defects.
+- [Infer controllers](docs/synthesis.md) from partial requirements, [check certificates](docs/controller-proofs.md) and [ask questions](docs/interview.md) that distinguish surviving designs.
+- [Learn from recordings](docs/learn-traces.md), [discover hidden variables](docs/hidden-variables.md) and [reconstruct distributed execution](docs/signal-chain.md). Compare [redesigns](docs/what-if.md) under [CPU and bus contention](docs/resource-scheduling.md) and [search for feasible schedules](docs/architecture-synthesis.md).
+- [Plan measurements](docs/decision-checks.md), [account for uncertainty](docs/uncertainty.md) and [test missing conditions](docs/missing-conditions.md) on new observations.
+
+### Retrieval compatibility
+
+- Sharded hybrid search now crosses shard boundaries. Fusion and seed selection changes can affect rankings and result counts. The CLI has separate seed and result limits. Existing snapshots remain readable. Rebuild `pygrap` to use the new methods. See the [migration notes](docs/retrieval.md#implementation-and-migration-notes).
+- Fixed an [unstable tie in reciprocal rank fusion](docs/executable-laws.md) and [stale text after restoring a snapshot](docs/state-machines.md#the-snapshot-failure-in-grap).
+
 ### Added
 - `IndexedKnowledgeGraph::new_on_disk_with_merge_policy(segments_per_tier)` — convenient constructor for on-disk graphs with tiered merging enabled from the start.
 - `grap-cli start-workers` subcommand — long-running process that keeps background merge/vacuum workers alive (very useful for demos and light production use).

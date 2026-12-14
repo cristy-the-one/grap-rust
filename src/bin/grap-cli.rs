@@ -77,14 +77,50 @@ struct StatsArgs {
 /// Arguments for the `query` subcommand.
 #[derive(Parser)]
 struct QueryArgs {
-    /// The search query (supports phrase search when quoted).
+    /// Text used to select starting nodes.
     query: String,
 
-    /// Also perform a graph traversal from the text seeds.
+    /// Follow outgoing edges from the text matches.
     #[arg(long)]
     traverse: bool,
 
-    /// Maximum number of text search results to consider.
+    /// Show seed ids, channel ranks, edge properties and effective weights. Implies traversal.
+    #[arg(long)]
+    explain: bool,
+
+    /// Return only linked nodes, excluding the starting matches. Implies traversal.
+    #[arg(long)]
+    linked_only: bool,
+
+    /// Follow incoming edges. Explanations keep the original arrow direction.
+    #[arg(long)]
+    incoming: bool,
+
+    /// Require a typed edge value, e.g. --edge verifies=true or --edge role=checks. Repeatable.
+    #[arg(long, value_name = "NAME=VALUE", value_parser = parse_edge)]
+    edge: Vec<(String, grap::PropertyValue)>,
+
+    /// Multiply this numeric edge property instead of strength. Implies traversal.
+    #[arg(long)]
+    weight_by: Option<String>,
+
+    /// Ordered phrase matching with this maximum byte gap between token starts.
+    #[arg(long)]
+    phrase_gap: Option<u32>,
+
+    /// How far to follow outgoing links. Setting this enables traversal.
+    #[arg(long)]
+    max_depth: Option<u32>,
+
+    /// Maximum starting matches for traversal, across all shards.
+    #[arg(long, default_value_t = 10)]
+    max_seeds: usize,
+
+    /// Cap the number of linked candidates before ranking. Check stats for truncation.
+    #[arg(long, requires = "explain")]
+    max_neighbors: Option<usize>,
+
+    /// Maximum ranked results to display.
     #[arg(long, default_value_t = 10)]
     max_results: usize,
 }
@@ -251,89 +287,176 @@ fn run_stats(graph_dir: &Path, json: bool, args: StatsArgs) {
     }
 }
 
-fn run_query(graph_dir: &Path, json: bool, args: QueryArgs) {
-    // Load the graph (single-graph path for the first version of the demo)
-    let ig = match IndexedKnowledgeGraph::load_from_dir(graph_dir) {
-        Ok(g) => g,
-        Err(e) => {
-            eprintln!("Could not load graph: {}", e);
-            std::process::exit(1);
-        }
+fn parse_edge(input: &str) -> Result<(String, grap::PropertyValue), String> {
+    use grap::PropertyValue;
+    let (key, raw) = input
+        .split_once('=')
+        .filter(|(k, _)| !k.is_empty())
+        .ok_or("expected NAME=VALUE")?;
+    let value = match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(serde_json::Value::Bool(b)) => PropertyValue::Bool(b),
+        Ok(serde_json::Value::Number(n)) => match n.as_i64() {
+            Some(i) => PropertyValue::Int(i),
+            None => PropertyValue::Float(n.as_f64().ok_or("expected a finite number")?),
+        },
+        Ok(serde_json::Value::String(s)) => PropertyValue::Label(s),
+        Err(_) => PropertyValue::Label(raw.to_owned()),
+        _ => return Err("edge values must be labels, numbers or booleans".into()),
     };
+    Ok((key.to_owned(), value))
+}
 
-    if args.traverse {
-        // Hybrid text + graph traversal path
-        let results = ig.search_and_traverse(
-            &args.query,
-            args.max_results,
-            &[], // no required properties for the basic CLI
-            0.0, // min strength
-            3,   // depth
-            20,  // final max results
-            grap::FusionWeights::default(),
-        );
-
-        if json {
-            let output: Vec<_> = results
-                .iter()
-                .map(|r| {
-                    serde_json::json!({
-                        "node_id": r.graph_result.node_id.0,
-                        "text_score": r.text_score,
-                        "graph_strength": r.graph_strength,
-                        "fused_score": r.fused_score,
-                        "text_snippet": r.text.chars().take(200).collect::<String>(),
-                        "path": r.graph_result.path.iter().map(|e| e.0).collect::<Vec<_>>(),
-                    })
-                })
-                .collect();
-            println!("{}", serde_json::to_string_pretty(&output).unwrap());
+fn run_query(graph_dir: &Path, json: bool, args: QueryArgs) {
+    let traverse = args.traverse
+        || args.explain
+        || args.linked_only
+        || args.incoming
+        || !args.edge.is_empty()
+        || args.weight_by.is_some()
+        || args.max_depth.is_some();
+    let mut query = grap::RetrievalQuery {
+        max_seeds: if traverse {
+            args.max_seeds
         } else {
-            println!("Query (with traversal): \"{}\"", args.query);
-            println!("Results ({}):", results.len());
-            for (i, r) in results.iter().enumerate() {
-                let snippet: String = r.text.chars().take(160).collect();
-                println!(
-                    "  [{:02}] fused={:.3}  node={}  {}",
-                    i,
-                    r.fused_score,
-                    r.graph_result.node_id.0,
-                    snippet.replace('\n', " ")
-                );
+            args.max_results
+        },
+        phrase_gap: args.phrase_gap,
+        max_depth: args.max_depth.unwrap_or(if traverse { 3 } else { 0 }),
+        include_seeds: !args.linked_only,
+        incoming: args.incoming,
+        limit: args.max_results,
+        max_neighbors: args.max_neighbors,
+        weights: if traverse {
+            grap::HybridWeights::default()
+        } else {
+            grap::FusionWeights {
+                text: 1.0,
+                graph: 0.0,
+                mode: grap::FusionMode::Linear,
             }
-        }
+            .into()
+        },
+        ..grap::RetrievalQuery::new(&args.query)
+    };
+    query.weights.traversal_weight_property = args.weight_by;
+    for (name, value) in args.edge {
+        query = query.where_property(&name, value);
+    }
+    let result = if graph_dir.join("shards").is_dir() {
+        ShardedGraph::load_from_dir(graph_dir)
+            .map(|g| print_query(g.retrieve(&query), traverse, args.explain, json))
     } else {
-        // Plain text search
-        let results = ig.search(&args.query, args.max_results);
+        IndexedKnowledgeGraph::load_from_dir(graph_dir)
+            .map(|g| print_query(g.retrieve(&query), traverse, args.explain, json))
+    };
+    if let Err(e) = result {
+        eprintln!("Could not load graph: {e}");
+        std::process::exit(1);
+    }
+}
 
-        if json {
-            let output: Vec<_> = results
-                .iter()
-                .map(|r| {
-                    let text = ig.graph.read_blob(r.node_id);
-                    serde_json::json!({
-                        "node_id": r.node_id.0,
-                        "score": r.score,
-                        "text_snippet": text.chars().take(200).collect::<String>(),
-                    })
-                })
-                .collect();
-            println!("{}", serde_json::to_string_pretty(&output).unwrap());
+fn print_query<N: serde::Serialize + std::fmt::Display>(
+    report: grap::RetrievalReport<'_, N>,
+    traverse: bool,
+    explain: bool,
+    json: bool,
+) {
+    use serde_json::json;
+    let stats = report.stats;
+    if !json {
+        println!(
+            "Hits {}   Seeds {}   Candidates scored {}",
+            report.hits.len(),
+            stats.seeds,
+            stats.candidates
+        );
+        if stats.neighbors_truncated {
+            println!("The neighbor cap excluded reachable nodes before ranking.");
+        }
+    }
+    let mut rows = Vec::new();
+    for hit in report.hits {
+        let snippet = hit.text.chars().take(200).collect::<String>();
+        let mut row = json!({"node_id": hit.node, "text_snippet": snippet});
+        if traverse {
+            row["text_score"] = json!(hit.text_score);
+            row["graph_strength"] = json!(hit.graph_strength);
+            row["fused_score"] = json!(hit.fused_score);
+            if !explain {
+                row["path"] = json!(hit
+                    .path
+                    .iter()
+                    .map(|edge| edge.edge_id.map(|eid| eid.0))
+                    .collect::<Vec<_>>());
+            }
         } else {
-            println!("Query: \"{}\"", args.query);
-            println!("Results ({}):", results.len());
-            for (i, r) in results.iter().enumerate() {
-                let text = ig.graph.read_blob(r.node_id);
-                let snippet: String = text.chars().take(160).collect();
+            row["score"] = json!(hit.text_score);
+        }
+        if !json {
+            println!(
+                "  {}  {:.6}  {}",
+                hit.node,
+                hit.fused_score,
+                snippet.replace(['\r', '\n'], " ")
+            );
+        }
+        if explain {
+            row["label"] = json!(hit.label);
+            row["seed"] = json!(hit.seed);
+            row["channel_ranks"] = json!(hit.channel_ranks);
+            if !json {
+                let ranks = hit
+                    .channel_ranks
+                    .iter()
+                    .map(|(name, rank)| format!("{name} #{rank}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 println!(
-                    "  [{:02}] score={:.3}  node={}  {}",
-                    i,
-                    r.score,
-                    r.node_id.0,
-                    snippet.replace('\n', " ")
+                    "    seed {}   {}   path product {:.4}",
+                    hit.seed, ranks, hit.graph_strength
                 );
             }
+            let mut path = Vec::new();
+            for hop in hit.path {
+                let mut properties = serde_json::Map::new();
+                for (key, value) in hop.properties {
+                    let scalar = match value {
+                        grap::PropertyValue::Label(v) => json!(v),
+                        grap::PropertyValue::Int(v) => json!(v),
+                        grap::PropertyValue::Float(v) => json!(v),
+                        grap::PropertyValue::Bool(v) => json!(v),
+                    };
+                    properties.entry(key).or_insert(scalar);
+                }
+                let edge = json!({"from": hop.from, "to": hop.to, "edge_id": hop.edge_id.map(|e| e.0),
+                    "strength": hop.strength, "weight": hop.weight, "reversed": hop.reversed, "properties": properties});
+                if !json {
+                    println!(
+                        "    {} -> {}{}  strength {}  weight {}  {}",
+                        hop.from,
+                        hop.to,
+                        if hop.reversed { " (incoming)" } else { "" },
+                        hop.strength,
+                        hop.weight,
+                        edge["properties"]
+                    );
+                }
+                path.push(edge);
+            }
+            row["path"] = json!(path);
         }
+        if json {
+            rows.push(row);
+        }
+    }
+    if json {
+        // Preserve the original top-level array unless the caller asks for evidence.
+        let output = if explain {
+            json!({"stats": stats, "hits": rows})
+        } else {
+            json!(rows)
+        };
+        println!("{}", serde_json::to_string_pretty(&output).unwrap());
     }
 }
 

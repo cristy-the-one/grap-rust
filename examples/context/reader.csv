@@ -1,0 +1,13 @@
+run,us,event,output
+reset1,5,arm,0
+reset1,10,read,0
+reset1,20,read,0
+reset2,5,arm,0
+reset2,10,read,0
+reset2,20,read,1
+reset3,5,arm,0
+reset3,10,read,1
+reset3,20,read,0
+reset4,5,arm,0
+reset4,10,read,0
+reset4,20,read,0

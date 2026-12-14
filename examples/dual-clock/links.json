@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "project": "dual_clock",
+  "requirements": [
+    {
+      "id": "TIMER",
+      "claim": "Report session phase at 5 and 10 us from start. Report silence after 8 us in normal mode or 4 us in fast mode since start or the last feed. Toggling mode preserves both clocks.",
+      "functions": ["src/lib.rs::Timer::step"],
+      "tests": []
+    }
+  ]
+}

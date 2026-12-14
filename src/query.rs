@@ -14,8 +14,7 @@
 use crate::graph::KnowledgeGraph;
 use crate::ids::{EdgeId, NodeId, PropertyTag};
 use crate::properties::{PropertyFilter, PropertyValue};
-use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use crate::traversal::{walk, LocalEdges, Stop};
 
 /// Low-level query descriptor (mostly used internally by the traversal engine).
 #[derive(Debug, Clone)]
@@ -350,261 +349,49 @@ impl KnowledgeGraph {
     /// Exploration state is sparse and queued routes share predecessor records;
     /// full edge paths are materialized only for returned results.
     pub fn query(&self, q: &GraphQuery) -> Vec<QueryResult> {
-        if q.max_results == 0 {
-            return Vec::new();
-        }
-
-        #[derive(Debug)]
-        struct QueueEntry {
-            node: NodeId,
-            cumulative_strength: f64,
-            depth: u32,
-            parent: Option<usize>,
-            via: Option<EdgeId>,
-        }
-
-        struct PathLink {
-            parent: Option<usize>,
-            edge: EdgeId,
-        }
-
-        struct VisitState {
-            expanded_depth: Option<u32>,
-            queued_depth: u32,
-            queued_strength: f64,
-        }
-
-        impl PartialEq for QueueEntry {
-            fn eq(&self, other: &Self) -> bool {
-                self.cmp(other) == Ordering::Equal
-            }
-        }
-        impl Eq for QueueEntry {}
-        impl PartialOrd for QueueEntry {
-            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-                Some(self.cmp(other))
-            }
-        }
-        impl Ord for QueueEntry {
-            fn cmp(&self, other: &Self) -> Ordering {
-                self.cumulative_strength
-                    .total_cmp(&other.cumulative_strength)
-                    .then_with(|| other.depth.cmp(&self.depth))
-                    .then_with(|| other.node.0.cmp(&self.node.0))
-                    .then_with(|| other.parent.cmp(&self.parent))
-                    .then_with(|| other.via.cmp(&self.via))
-            }
-        }
-
-        // A small bounded reservation avoids repeated growth for common queries
-        // without allocating in proportion to the arena or an untrusted limit.
-        let capacity = q.max_results.min(self.node_count()).min(64);
-        let mut results = Vec::with_capacity(capacity);
-        // Popped scores never increase. A prior route dominates this route iff
-        // it used no more hops. Record the smallest expanded depth per node,
-        // allowing later shorter routes to expand without emitting duplicates.
-        let mut visits: HashMap<NodeId, VisitState> = HashMap::with_capacity(capacity);
-        let mut paths: Vec<PathLink> = Vec::with_capacity(capacity);
-        let mut heap: BinaryHeap<QueueEntry> = BinaryHeap::new();
-
-        let mut push_seed = |seed| {
-            if self.is_node_deleted(seed) {
-                return;
-            }
-            let std::collections::hash_map::Entry::Vacant(slot) = visits.entry(seed) else {
-                return;
-            };
-            slot.insert(VisitState {
-                expanded_depth: None,
-                queued_depth: 0,
-                queued_strength: 1.0,
-            });
-            heap.push(QueueEntry {
-                node: seed,
-                cumulative_strength: 1.0,
-                depth: 0,
-                parent: None,
-                via: None,
-            });
+        let edges = LocalEdges {
+            incoming: false,
+            mask: q.required_mask,
+            filters: &q.property_filters,
+            min_strength: q.min_strength,
+            weight: q.traversal_weight_property,
         };
+        // With every live node already a unit-strength seed, no expansion
+        // can improve a route. Iterate just enough live ids to fill the page.
         if q.seeds.is_empty() {
-            for i in 0..self.node_count() {
-                push_seed(NodeId(i as u32));
-            }
-        } else {
-            for &seed in &q.seeds {
-                push_seed(seed);
-            }
+            return (0..self.node_count())
+                .map(|i| NodeId(i as u32))
+                .filter(|&node| !self.is_node_deleted(node))
+                .take(q.max_results)
+                .map(|node_id| QueryResult {
+                    node_id,
+                    path: Vec::new(),
+                    cumulative_strength: 1.0,
+                    depth: 0,
+                })
+                .collect();
         }
-
-        while let Some(entry) = heap.pop() {
-            let visit = visits
-                .get_mut(&entry.node)
-                .expect("queued node has visit state");
-            let previous = visit.expanded_depth;
-            if previous.is_some_and(|depth| depth <= entry.depth) {
-                continue;
-            }
-            visit.expanded_depth = Some(entry.depth);
-            let tail = entry.via.map(|edge| {
-                let index = paths.len();
-                paths.push(PathLink {
-                    parent: entry.parent,
-                    edge,
-                });
-                index
-            });
-            if previous.is_none() {
-                let mut path = Vec::with_capacity(entry.depth as usize);
-                let mut cursor = tail;
-                while let Some(index) = cursor {
-                    path.push(paths[index].edge);
-                    cursor = paths[index].parent;
-                }
-                path.reverse();
-                results.push(QueryResult {
-                    node_id: entry.node,
-                    path,
-                    cumulative_strength: entry.cumulative_strength,
-                    depth: entry.depth,
-                });
-                if results.len() >= q.max_results {
-                    break;
-                }
-            }
-            if entry.depth >= q.max_depth {
-                continue;
-            }
-
-            let node = &self.nodes.get(entry.node.0 as usize);
-            let node = match node {
-                Some(n) => n,
-                None => continue,
-            };
-
-            // Fast node-level pruning via outgoing mask
-            if (node.outgoing_property_mask & q.required_mask) != q.required_mask {
-                continue;
-            }
-
-            for &edge_id in &node.outgoing {
-                let edge = &self.edges[edge_id.0 as usize];
-                if !edge.matches_mask(q.required_mask) {
-                    continue;
-                }
-                if !edge.strength.is_finite() || edge.strength < q.min_strength {
-                    continue;
-                }
-                // Detailed property values are checked only after mask pruning.
-                if !self.edge_passes_filters(edge, &q.property_filters) {
-                    continue;
-                }
-
-                let target = edge.target;
-                if self.is_node_deleted(target) {
-                    continue;
-                }
-
-                let w = match q.traversal_weight_property {
-                    Some(tag) => edge
-                        .properties
-                        .iter()
-                        .find(|(t, _)| *t == tag)
-                        .and_then(|(_, v)| match v {
-                            PropertyValue::Float(f) => Some(*f),
-                            PropertyValue::Int(i) => Some(*i as f64),
-                            _ => None,
-                        })
-                        .unwrap_or(edge.strength),
-                    None => edge.strength,
-                };
-                if !w.is_finite() || !(0.0..=1.0).contains(&w) {
-                    continue;
-                }
-                let depth = entry.depth + 1;
-                let strength = entry.cumulative_strength * w;
-                match visits.entry(target) {
-                    std::collections::hash_map::Entry::Occupied(mut slot) => {
-                        let visit = slot.get_mut();
-                        if visit.expanded_depth.is_some_and(|d| d <= depth)
-                            || (visit.queued_depth <= depth && visit.queued_strength >= strength)
-                        {
-                            continue;
-                        }
-                        // This route is not dominated. Remember one candidate
-                        // to cheaply prune duplicate/converging routes. Other
-                        // incomparable routes remain in the heap and are still
-                        // considered on pop; this is not a node-level visited bit.
-                        visit.queued_depth = depth;
-                        visit.queued_strength = strength;
-                    }
-                    std::collections::hash_map::Entry::Vacant(slot) => {
-                        slot.insert(VisitState {
-                            expanded_depth: None,
-                            queued_depth: depth,
-                            queued_strength: strength,
-                        });
-                    }
-                }
-                heap.push(QueueEntry {
-                    node: target,
-                    cumulative_strength: strength,
-                    depth,
-                    parent: tail,
-                    via: Some(edge_id),
-                });
-            }
-        }
-
-        // The heap already emits nonincreasing strengths, satisfying both
-        // sort_by_strength=true and the unspecified ordering when it is false.
-        results
-    }
-
-    #[inline]
-    fn edge_passes_filters(
-        &self,
-        edge: &crate::graph::Edge,
-        filters: &[(PropertyTag, PropertyFilter)],
-    ) -> bool {
-        // Exact port of md:665-698 (with String labels instead of CompactString)
-        for (tag, filter) in filters {
-            match filter {
-                PropertyFilter::Exists => {
-                    if edge.properties.iter().find(|(t, _)| t == tag).is_none() {
-                        return false;
-                    }
-                }
-                PropertyFilter::Equals(expected) => {
-                    match edge
-                        .properties
-                        .iter()
-                        .find(|(t, _)| t == tag)
-                        .map(|(_, v)| v)
-                    {
-                        Some(val) if val == expected => {}
-                        _ => return false,
-                    }
-                }
-                PropertyFilter::Range { min, max } => {
-                    match edge
-                        .properties
-                        .iter()
-                        .find(|(t, _)| t == tag)
-                        .map(|(_, v)| v)
-                    {
-                        Some(PropertyValue::Float(v)) if *v >= *min && *v <= *max => {}
-                        Some(PropertyValue::Int(v))
-                            if (*v as f64) >= *min && (*v as f64) <= *max => {}
-                        _ => return false,
-                    }
-                }
-                PropertyFilter::MinStrength(_) => {
-                    // Applied at edge.strength level in the caller.
-                }
-            }
-        }
-        true
+        let seeds = q
+            .seeds
+            .iter()
+            .copied()
+            .filter(|&id| !self.is_node_deleted(id));
+        let (routes, paths) = walk(
+            seeds,
+            q.max_depth,
+            Stop::Count(q.max_results),
+            None,
+            |node, push| edges.visit(self, node, push),
+        );
+        routes
+            .into_iter()
+            .map(|route| QueryResult {
+                node_id: route.node,
+                path: paths.collect(&route, |edge| edge),
+                cumulative_strength: route.strength,
+                depth: route.depth,
+            })
+            .collect()
     }
 }
 

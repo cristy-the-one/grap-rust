@@ -4,10 +4,15 @@
 
 use pyo3::prelude::*;
 
+mod cargo_facts;
 mod errors;
 mod indexed_graph;
 mod lifecycle;
+mod probe_sites;
+mod retrieval;
+mod rust_evidence;
 mod sharded_graph;
+mod state_sites;
 mod wire;
 
 pub use errors::GraphError;
@@ -21,6 +26,8 @@ fn pygrap(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("GraphError", m.py().get_type::<GraphError>())?;
 
     // Register classes
+    m.add_class::<retrieval::RetrievalQuery>()?;
+    m.add_class::<retrieval::PathStep>()?;
     m.add_class::<indexed_graph::IndexedKnowledgeGraph>()?;
     m.add_class::<indexed_graph::QueryResult>()?;
     m.add_class::<indexed_graph::MergeReport>()?;
@@ -37,6 +44,11 @@ fn pygrap(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<lifecycle::RetentionReport>()?;
 
     m.add_function(wrap_pyfunction!(version, m)?)?;
+    m.add_function(wrap_pyfunction!(rust_evidence::rust_evidence, m)?)?;
+    m.add_function(wrap_pyfunction!(probe_sites::probe_sites, m)?)?;
+    m.add_function(wrap_pyfunction!(cargo_facts::cargo_facts, m)?)?;
+    m.add_function(wrap_pyfunction!(cargo_facts::cargo_test_layout, m)?)?;
+    m.add_function(wrap_pyfunction!(state_sites::state_sites, m)?)?;
 
     // Register wire submodule
     wire::register(m)?;

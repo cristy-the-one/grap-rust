@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "project": "link_watcher",
+  "requirements": [
+    {
+      "id": "LINK",
+      "claim": "Report loss once after three consecutive misses. Report recovery once after two sufficiently spaced good frames.",
+      "functions": ["src/lib.rs::Watcher::step"],
+      "tests": []
+    }
+  ]
+}

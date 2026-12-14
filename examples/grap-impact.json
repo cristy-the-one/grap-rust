@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "project": "grap",
+  "requirements": [
+    {
+      "id": "RRF-FUSION",
+      "claim": "Each distinct node contributes once per channel at weight / (k + one-based rank). Order equal scores by node ID.",
+      "functions": [
+        "src/ranking.rs::rrf_fuse"
+      ],
+      "tests": [
+        "lib::ranking::tests::rrf_rewards_consensus_across_channels",
+        "lib::ranking::tests::rrf_respects_channel_weight",
+        "ranking_fusion::repeated_channel_hits_do_not_boost_a_document_or_penalize_following_ranks",
+        "ranking_fusion::fusion_scores_use_weighted_reciprocals_of_distinct_one_based_ranks",
+        "ranking_fusion::equal_fused_scores_have_stable_node_order"
+      ]
+    },
+    {
+      "id": "RRF-RETRIEVAL",
+      "claim": "Fuse local and sharded channel ranks before applying the result limit, using consistent centrality scores across partitions.",
+      "functions": [
+        "src/retrieval/scoring.rs::rank"
+      ],
+      "tests": [
+        "retrieval::result_limit_is_applied_after_ranking_for_all_entry_points",
+        "retrieval::sharded_graph_ranks_once_and_does_not_invent_text_hits",
+        "retrieval::global_centrality_tracks_local_and_cross_shard_edges_after_deletion"
+      ]
+    },
+    {
+      "id": "GRAPH-CENTRALITY",
+      "claim": "PageRank distributes mass over live nodes, splits outgoing contributions across matching edges and redistributes dangling mass uniformly.",
+      "functions": [
+        "src/ranking.rs::pagerank"
+      ],
+      "tests": [
+        "lib::ranking::tests::pagerank_ranks_hub_above_leaf",
+        "lib::ranking::tests::pagerank_mask_excludes_nonmatching_edges",
+        "ranking_fusion::pagerank_splits_outgoing_mass_and_redistributes_dangling_mass_among_live_nodes"
+      ]
+    }
+  ]
+}

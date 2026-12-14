@@ -1,0 +1,14 @@
+{
+  "channel": "can0",
+  "reset_id": "700",
+  "clock": {
+    "period_us": [40000, 120000],
+    "max_jitter_us": 50,
+    "trigger": "dark",
+    "max_qualify_periods": 2
+  },
+  "inputs": {
+    "dark": {"signal": "Environment.AmbientLux", "op": "le", "value": 50, "max_gap_us": 70000}
+  },
+  "output": {"signal": "Display.Night", "op": "eq", "value": 1, "max_gap_us": 120000}
+}

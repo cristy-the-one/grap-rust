@@ -1,0 +1,37 @@
+{
+  "question": "Will this build enter the release queue?",
+  "cases": {
+    "ready": {"inputs": {"signed": true, "reviewed": true, "tests": true, "tag": "alpha", "preview": false}, "cost": 6},
+    "unsigned": {"inputs": {"signed": false, "reviewed": true, "tests": true, "tag": "alpha", "preview": false}, "cost": 6},
+    "unreviewed": {"inputs": {"signed": true, "reviewed": false, "tests": true, "tag": "alpha", "preview": false}, "cost": 6},
+    "broken": {"inputs": {"signed": true, "reviewed": true, "tests": false, "tag": "alpha", "preview": false}, "cost": 6},
+    "renamed": {"inputs": {"signed": true, "reviewed": true, "tests": true, "tag": "beta", "preview": false}, "cost": 6},
+    "try_unsigned": {"inputs": {"signed": false, "reviewed": true, "tests": true, "tag": "alpha", "preview": true}, "cost": 1},
+    "try_unreviewed": {"inputs": {"signed": true, "reviewed": false, "tests": true, "tag": "alpha", "preview": true}, "cost": 2},
+    "preview": {"inputs": {"signed": true, "reviewed": true, "tests": true, "tag": "alpha", "preview": true}, "cost": 1}
+  },
+  "checks": [
+    {"base": "ready", "edit": "broken", "expect": "change"},
+    {"base": "ready", "edit": "renamed", "expect": "hold"},
+    {"base": "ready", "edit": "unsigned"},
+    {"base": "ready", "edit": "unreviewed"}
+  ],
+  "models": {
+    "both": {
+      "ready": "admit", "unsigned": "block", "unreviewed": "block", "broken": "block",
+      "renamed": "admit", "try_unsigned": "block", "try_unreviewed": "block", "preview": "admit"
+    },
+    "legacy": {
+      "ready": "admit", "unsigned": "block", "unreviewed": "block", "broken": "block",
+      "renamed": "admit", "try_unsigned": "block", "try_unreviewed": "block", "preview": "block"
+    },
+    "signature": {
+      "ready": "admit", "unsigned": "block", "unreviewed": "admit", "broken": "block",
+      "renamed": "admit", "try_unsigned": "block", "try_unreviewed": "admit", "preview": "admit"
+    },
+    "review": {
+      "ready": "admit", "unsigned": "admit", "unreviewed": "block", "broken": "block",
+      "renamed": "admit", "try_unsigned": "admit", "try_unreviewed": "block", "preview": "admit"
+    }
+  }
+}

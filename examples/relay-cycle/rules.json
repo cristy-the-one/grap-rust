@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "project": "relay_cycle",
+  "laws": [
+    {
+      "id": "relay",
+      "kind": "state_machine",
+      "requirement": "RELAY",
+      "driver": "library",
+      "initial": "idle",
+      "terminal": ["done"],
+      "depth": 7,
+      "observations": {"0": "off", "1": "on"},
+      "transitions": [
+        {"from": "idle", "event": "status", "after_us": 0, "to": "done", "expect": 0},
+        {"from": "idle", "event": "energize", "after_us": 3, "to": "waiting", "expect": 0},
+        {"from": "idle", "event": "arm", "after_us": 1, "to": "ready", "expect": 0},
+        {"from": "waiting", "event": "status", "after_us": 0, "to": "done", "expect": 0},
+        {"from": "ready", "event": "status", "after_us": 3, "to": "done", "expect": 0},
+        {"from": "ready", "event": "energize", "after_us": 2, "to": "early", "expect": 0},
+        {"from": "ready", "event": "energize", "after_us": 3, "to": "on", "expect": 0},
+        {"from": "ready", "event": "energize", "after_us": 9, "to": "on", "expect": 0},
+        {"from": "early", "event": "status", "after_us": 0, "to": "done", "expect": 0},
+        {"from": "early", "event": "status", "after_us": 1, "to": "done", "expect": 0},
+        {"from": "early", "event": "energize", "after_us": 1, "to": "on", "expect": 0},
+        {"from": "on", "event": "status", "after_us": 0, "to": "done", "expect": 1},
+        {"from": "on", "event": "release", "after_us": 4, "to": "almost", "expect": 0},
+        {"from": "on", "event": "release", "after_us": 5, "to": "ready", "expect": 0},
+        {"from": "almost", "event": "status", "after_us": 0, "to": "done", "expect": 1},
+        {"from": "almost", "event": "status", "after_us": 1, "to": "done", "expect": 1},
+        {"from": "almost", "event": "release", "after_us": 1, "to": "ready", "expect": 0},
+        {"from": "on", "event": "energize", "after_us": 2, "to": "repeat", "expect": 0},
+        {"from": "repeat", "event": "release", "after_us": 3, "to": "waiting", "expect": 0},
+        {"from": "on", "event": "arm", "after_us": 1, "to": "armed_on", "expect": 0},
+        {"from": "armed_on", "event": "energize", "after_us": 3, "to": "repeat_arm", "expect": 0},
+        {"from": "repeat_arm", "event": "release", "after_us": 1, "to": "waiting", "expect": 0},
+        {"from": "ready", "event": "release", "after_us": 6, "to": "repeat_off", "expect": 0},
+        {"from": "repeat_off", "event": "energize", "after_us": 0, "to": "still_on", "expect": 0},
+        {"from": "still_on", "event": "status", "after_us": 0, "to": "done", "expect": 1}
+      ]
+    }
+  ]
+}

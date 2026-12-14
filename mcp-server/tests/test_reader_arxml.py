@@ -1087,6 +1087,7 @@ def test_release_from_schema_file_name(tmp_path: Path):
     body = "        <I-SIGNAL><SHORT-NAME>S</SHORT-NAME></I-SIGNAL>\n"
     cases = (
         ("hyphen.arxml", "dir/AUTOSAR_4-2-2.xsd", "4.2.2"),
+        ("strict.arxml", "dir/AUTOSAR_4-0-3_STRICT.xsd", "4.0.3"),
         ("five.arxml", "AUTOSAR_00044.xsd", "4.3.1"),
         ("unknown-five.arxml", "AUTOSAR_00099.xsd", None),
         ("other.arxml", "AUTOSAR_not-a-release.xsd", None),

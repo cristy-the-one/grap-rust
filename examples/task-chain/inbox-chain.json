@@ -1,0 +1,27 @@
+{
+  "channel": "can0",
+  "reset_id": "700",
+  "chain": {
+    "stages": [
+      {"name": "sample", "period_us": 10000, "phase_us": 0},
+      {"name": "process", "period_us": 20000, "phase_us": 2000, "optional": true},
+      {
+        "name": "publish", "period_us": 50000, "phase_us": 5000,
+        "transfer_us": [1000, 40000],
+        "delivery": [
+          {"kind": "latest"},
+          {"kind": "lag", "writes": 1},
+          {"kind": "fifo", "capacity": 2, "overflow": "drop_oldest"},
+          {"kind": "fifo", "capacity": 2, "overflow": "drop_newest"},
+          {"kind": "loss", "every": 3, "offset": 1}
+        ],
+        "tap": {"signal": "Relay.NightRequest", "op": "eq", "value": 1, "max_gap_us": 55000}
+      },
+      {"name": "render", "period_us": 100000, "phase_us": 25000}
+    ]
+  },
+  "inputs": {
+    "dark": {"signal": "Environment.AmbientLux", "op": "le", "value": 50, "max_gap_us": 65000}
+  },
+  "output": {"signal": "Display.Night", "op": "eq", "value": 1, "max_gap_us": 105000}
+}

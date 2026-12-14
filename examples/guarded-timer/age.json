@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "project": "guarded_timer",
+  "laws": [
+    {
+      "id": "age",
+      "kind": "state_machine",
+      "requirement": "TIMER",
+      "driver": "library",
+      "initial": "idle",
+      "terminal": ["done"],
+      "depth": 4,
+      "observations": {"0": "quiet", "1": "expired"},
+      "transitions": [
+        {"from": "idle", "event": "arm", "after_us": 1, "to": "ready", "expect": 0},
+        {"from": "idle", "event": "arm", "after_us": 2, "to": "ready", "expect": 0},
+        {"from": "ready", "event": "mark", "after_us": 0, "to": "ready", "expect": 0},
+        {"from": "ready", "event": "feed", "after_us": 3, "to": "early", "expect": 0},
+        {"from": "ready", "event": "feed", "after_us": 6, "to": "ready", "expect": 0},
+        {"from": "ready", "event": "feed", "after_us": 7, "to": "ready", "expect": 0},
+        {"from": "early", "event": "feed", "after_us": 0, "to": "early", "expect": 0},
+        {"from": "early", "event": "feed", "after_us": 3, "to": "ready", "expect": 0},
+        {"from": "ready", "event": "sample", "after_us": 3, "to": "done", "expect": 0},
+        {"from": "ready", "event": "sample", "after_us": 4, "to": "done", "expect": 0},
+        {"from": "ready", "event": "sample", "after_us": 5, "to": "done", "expect": 0},
+        {"from": "ready", "event": "sample", "after_us": 7, "to": "done", "expect": 0},
+        {"from": "ready", "event": "sample", "after_us": 8, "to": "done", "expect": 1},
+        {"from": "early", "event": "sample", "after_us": 3, "to": "done", "expect": 0},
+        {"from": "early", "event": "sample", "after_us": 4, "to": "done", "expect": 0},
+        {"from": "early", "event": "sample", "after_us": 5, "to": "done", "expect": 1},
+        {"from": "early", "event": "sample", "after_us": 7, "to": "done", "expect": 1},
+        {"from": "early", "event": "sample", "after_us": 8, "to": "done", "expect": 1}
+      ]
+    }
+  ]
+}
