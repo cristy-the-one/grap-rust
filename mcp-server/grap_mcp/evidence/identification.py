@@ -5,6 +5,7 @@ from copy import deepcopy
 from . import identification_inputs, identification_proof, identification_search, recordings
 from . import reset_analysis, reset_evidence, reset_sequences
 from .identification_inputs import MAX_STATES, MAX_STEPS
+from .timed_trials import TimedTrials
 from .identification_search import predict as predict
 from .investigation import _digest, _money
 
@@ -14,7 +15,7 @@ MAX_RUNS = 256
 MAX_EVENTS = 2 * MAX_RUNS
 
 
-class Session:
+class Session(TimedTrials):
     def __init__(self, profile, initial=(), *, budget, reserved_sources=()):
         self._profile = deepcopy(profile)
         identification_inputs.validate(self._profile)
@@ -86,14 +87,7 @@ class Session:
             plan["verification"] = identification_proof.verify(self.certificate())
         if plan["state"] != "waiting":
             return
-        trial = plan["next"]
-        if (len(self._history) >= MAX_RUNS or len(self._log["events"]) >= MAX_EVENTS
-                or self._steps + len(trial["inputs"]) > MAX_STEPS):
-            plan.update(state="limited", reason="Run, recording or journal limit reached.")
-        elif trial["cost"] > self._budget - self._spent:
-            plan.update(state="budget", reason="The next complete reset run exceeds the remaining budget.")
-        else:
-            trial["id"] = _digest([self._digest, trial])
+        self._schedule(MAX_RUNS, MAX_EVENTS)
 
     def _audit(self, plan):
         if rows := plan.get("model"):
@@ -115,19 +109,6 @@ class Session:
             trial = reset_analysis.probe(self._profile, self._evidence, plan, self._probes, self._budget - self._spent)
             plan["next"] = dict(trial, previous_runs=self._evidence.attempts(trial["inputs"]))
 
-    @property
-    def request(self):
-        if self._plan["state"] == "waiting":
-            trial = self._plan["next"]
-            inputs = list(trial["inputs"])
-            return dict(id=trial["id"], inputs=inputs, steps=identification_inputs.steps(self._profile["inputs"], inputs),
-                        cost=trial["cost"])
-
-    def _record(self, event):
-        self._log["events"].append(event)
-        self._digest = _digest([self._digest, event])
-        self._choose()
-
     def submit(self, request_id, outputs, *, source):
         request = self.request
         if not request or request["id"] != request_id:
@@ -144,12 +125,6 @@ class Session:
         self._spent += trial["cost"]
         self._record(dict(request=request_id, outputs=outputs, source=source))
 
-    def extend(self, amount):
-        if self._plan["state"] != "budget" or not _money(amount):
-            raise ValueError("add a positive amount at a budget stop")
-        self._budget = _money(self._budget + amount)
-        self._record(dict(increase=amount))
-
     def raise_bound(self, bound):
         if self._free:
             raise ValueError("the unknown-start study has no state bound")
@@ -159,26 +134,12 @@ class Session:
         self._bound = bound
         self._record(dict(max_states=bound))
 
-    def run(self, measure):
-        while request := self.request:
-            key = request["id"]
-            reading = measure(request)
-            if reading is None:
-                break
-            if not isinstance(reading, dict) or set(reading) != {"outputs", "source"}:
-                raise ValueError("a reset run needs outputs and source")
-            self.submit(key, **reading)
-        return self.report()
-
     def report(self):
         return deepcopy(dict(question=self._profile["question"], inputs=self._profile["inputs"],
                              budget=self._budget, spent=self._spent, remaining=self._budget - self._spent,
                              max_states=self._bound, history=self._history,
                              prefixes=len(self._free.prefixes if self._free else self._samples),
                              journal_sha256=_digest(self._log), **self._plan))
-
-    def journal(self):
-        return deepcopy(self._log)
 
     def certificate(self):
         if self._plan["state"] != "identified":

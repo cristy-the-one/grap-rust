@@ -61,6 +61,12 @@ requires three changes. The example in the review chooses one feasible
 explanation and cites the two measured histories that disagree. Its
 exclusions are conditional on that choice.
 
+To find out **why** this happened, [compare possible mechanisms](explaining-change.md)
+with `python scripts/investigate.py --explain target/change-later --budget 15 --out target/change-why`.
+This uses both feasible positions and reserves the same fault allowance
+across the timeline and new trials. The separate study below learns a
+replacement table without assuming a single edit.
+
 ## Learn the current rule
 
 Both one-change explanations put runs 5 and 6 in the final interval.

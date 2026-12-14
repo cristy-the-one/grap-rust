@@ -27,6 +27,8 @@ certificate.
 
 Once you have a certificate, [track changes](learning-under-change.md)
 by comparing its predictions with later recordings in acquisition order.
+If the observations require a change, [test competing edits](explaining-change.md)
+to the original controller.
 
 ## Find the retry rule
 

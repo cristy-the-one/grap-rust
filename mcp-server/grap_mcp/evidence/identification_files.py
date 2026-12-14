@@ -32,9 +32,8 @@ def start(profile, observations, budget):
     return identification.Session(profile, _runs(profile, observations), budget=budget)
 
 
-def continue_study(session, reply, supply):
-    journal = session.journal()
-    profile = journal["profile"]
+def continue_study(session, reply, supply, *, preparation="default"):
+    profile = session.profile
     if reply:
         request = session.request
         if not request:
@@ -44,16 +43,21 @@ def continue_study(session, reply, supply):
             raise ValueError("return one complete run matching the outstanding request and its exact timing")
         session.submit(request["id"], rows[0]["outputs"], source=rows[0]["source"])
     if supply and session.request:
+        if preparation != session.request.get("preparation", "default"):
+            raise ValueError("the supply preparation must match the pending request")
         consumed = {e["source"]: e for e in session.report()["history"]}
         pool = defaultdict(deque)
         for run in _runs(profile, supply):
             if old := consumed.get(run["source"]):
-                if old["inputs"] != run["inputs"] or old["outputs"] != run["outputs"]:
+                if (old["inputs"] != run["inputs"] or old["outputs"] != run["outputs"]
+                        or old.get("preparation", "default") != preparation):
                     raise ValueError("a supplied run changed under a previously used source name")
                 continue
             pool[tuple(run["inputs"])].append(dict(outputs=run["outputs"], source=run["source"]))
 
         def acquire(request):
+            if request.get("preparation", "default") != preparation:
+                return None
             queue = pool[tuple(request["inputs"])]
             return queue.popleft() if queue else None
 

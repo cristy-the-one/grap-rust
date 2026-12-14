@@ -43,7 +43,7 @@ def _contrasts(example, calibration, runs):
         previous, start, calibration = answers, end, ()
 
 
-def analyze(certificate, runs, *, max_faults=0):
+def analyze(certificate, runs, *, max_faults=0, price_final=False):
     """Compare two null hypotheses, first a fixed table and then any stationary rule."""
     baseline = identification_proof.verify(certificate)
     recordings._integer(max_faults, 0, 3, "max_faults")
@@ -66,7 +66,7 @@ def analyze(certificate, runs, *, max_faults=0):
     history = list(_forecast(certificate["model"], calibration, runs))
     misses = [r["number"] for r in history if "mismatch" in r]
     rejected = misses[max_faults] if len(misses) > max_faults else None
-    fit = change_points.locate(calibration, runs, baseline.get("fault_limit", 0), max_faults)
+    fit = change_points.locate(calibration, runs, baseline.get("fault_limit", 0), max_faults, price_final=price_final)
     fit["example"]["contrasts"] = list(_contrasts(fit["example"], calibration, runs))
     if fit["minimum_changes"]:
         state = "change_required"
