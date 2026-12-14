@@ -15,6 +15,7 @@ class SourceLink:
     target_id: str
     role: str
     context: list[str]
+    target_source_id: str | None = None
 
 
 @dataclass

@@ -1,17 +1,17 @@
 """Stage 1 rule 1: identifier match (spec-entity-resolution.md).
 
 Comparison uses Stage 0. The normalised mention equals the normalised
-``native_id``, or the normalised last ``/`` segment of that id. A type
-conflict blocks the link: a mention hinted as a signal is not linked to a
-component.
+``native_id``, the last ``/`` segment or an indexed reference (bare signal,
+hexadecimal frame id or explicit alias). A signal type hint excludes a
+component, for example.
 
-Several matches are kept in this order: same source, then same file set,
+DBC and alias collisions remain ambiguous. Other matches prefer the same source, then file set,
 then same release. A preference that fits exactly one entity selects it. A
 preference that fits several narrows the set. A preference that fits none
 is skipped. If more than one entity remains, the mention links to none and
 those candidates are recorded as ambiguous.
 
-Identifiers are case-sensitive. The normaliser folds case, so two entities
+Comparison folds case. Two entities
 whose matched spellings differ only by case are ambiguous even when one of
 them shares the mention's source. The folded form is used only when exactly
 one entity matches it.
@@ -19,11 +19,14 @@ one entity matches it.
 
 from __future__ import annotations
 
+import re
 import unicodedata
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from grap_mcp.kee.resolution.normalise import normalise
+from grap_mcp.kee.resolution.review import decision_in_force
 from grap_mcp.kee.resolution.tables import Mention, ResolutionTables
 
 # kind_hint, or the schema type's own name, → schema type. Schema §8.
@@ -69,6 +72,7 @@ class IdentifiedEntity:
     source_id: str
     release: str | None = None
     file_set: str | None = None
+    frame_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -103,10 +107,83 @@ def type_conflict(type_hint: str | None, entity_type: str) -> bool:
     return mapped.casefold() != entity
 
 
+_HEX = re.compile(r"0[xX][0-9a-fA-F]+")
+_ALIAS = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+
+
+def _reference_form(text: str) -> str:
+    if _HEX.fullmatch(text):
+        return "0x" + (text[2:].lower().lstrip("0") or "0")
+    return normalise(text)
+
+
+class IdentifierIndex:
+    """One lookup table for extraction and linking across all loaded documents.
+
+    A bare DBC name, numeric frame id or explicit alias must be unique.
+    Scope preferences may resolve ordinary names, never these shortcuts.
+    """
+
+    def __init__(
+        self, entities: Sequence[IdentifiedEntity], aliases: Sequence[tuple[str, str]] = (),
+    ):
+        self.entities = _entities(entities)
+        self._forms: dict[str, dict[IdentifiedEntity, str]] = defaultdict(dict)
+        self._references: set[str] = set()
+        self._spellings: dict[str, set[str]] = defaultdict(set)
+        targets = defaultdict(list)
+        for entity in self.entities:
+            name = entity.native_id
+            for spelling in (name, _last_segment(name)):
+                self._forms[normalise(spelling)].setdefault(entity, spelling)
+            if entity.type == "Signal" and "/" not in name and name.count(".") == 1:
+                self._reference(entity, name)
+                self._reference(entity, name.split(".")[1])
+            if entity.type == "Frame" and entity.frame_id:
+                self._reference(entity, name)
+                self._reference(entity, entity.frame_id)
+            if aliases:
+                targets[name].append(entity)
+                targets[_entity_key(entity)].append(entity)
+        for alias, target in aliases:
+            if not _ALIAS.fullmatch(alias) or len(targets[target]) != 1:
+                raise ValueError("alias needs an identifier and one unambiguous target")
+            self._reference(targets[target][0], alias)
+
+    def _reference(self, entity: IdentifiedEntity, spelling: str) -> None:
+        form = _reference_form(spelling)
+        self._forms[form].setdefault(entity, spelling)
+        self._references.add(form)
+        # KeepAlive and KEEPALIVE split differently at camel-case boundaries.
+        # Combine both candidate sets so a case collision never chooses a bus.
+        self._spellings[_case_fold(spelling)].add(form)
+
+    def is_reference(self, token: str) -> bool:
+        return _case_fold(token) in self._spellings or _reference_form(token) in self._references
+
+    def candidates(self, mention: Mention, scope: SourceScope | None):
+        form = _reference_form(mention.text)
+        if not form:
+            return []
+        variants = self._spellings.get(_case_fold(mention.text), ())
+        matches = dict(self._forms.get(form, {}))
+        for variant in variants:
+            matches.update(self._forms[variant])
+        found = [
+            (entity, spelling) for entity, spelling in matches.items()
+            if not type_conflict(mention.type_hint, entity.type)
+        ]
+        if len(found) < 2 or variants or form in self._references:
+            return found
+        if _differ_only_by_case([s for _, s in found]):
+            return found
+        return _narrow(found, mention, scope)
+
+
 def link_identifiers(
     tables: ResolutionTables,
     mentions: Sequence[Mention],
-    entities: Sequence[IdentifiedEntity],
+    entities: Sequence[IdentifiedEntity] | IdentifierIndex,
     *,
     sources: Mapping[str, SourceScope] | None = None,
     decided_at: str,
@@ -125,7 +202,7 @@ def link_identifiers(
         raise TypeError("tables must be ResolutionTables")
     if not isinstance(decided_at, str) or decided_at.strip() == "":
         raise ValueError("decided_at must be a non-empty string")
-    prepared = _entities(entities)
+    index = entities if isinstance(entities, IdentifierIndex) else IdentifierIndex(entities)
     scopes = _scopes(sources)
     rows = _mentions(mentions)
 
@@ -136,7 +213,7 @@ def link_identifiers(
             "ambiguous": None,
             "unlinked": None,
             "n_mentions": 0,
-            "n_entities": len(prepared),
+            "n_entities": len(index.entities),
             "n_documents": 0,
             "n_ambiguous_candidates": None,
             "links": (),
@@ -146,39 +223,29 @@ def link_identifiers(
         print(format_report(report))
         return report
 
-    forms = [_forms(entity) for entity in prepared]
     links: list[tuple[int, str]] = []
     ambiguous: list[tuple[int, tuple[str, ...]]] = []
     unlinked: list[int] = []
 
     for mention in sorted(rows, key=_mention_key):
-        found = _matching(mention, prepared, forms)
-        if not found:
+        chosen = index.candidates(mention, scopes.get(mention.source_id))
+        if not chosen:
             unlinked.append(mention.mention_id)
             continue
-        if len(found) > 1 and _differ_only_by_case([item[1] for item in found]):
-            ambiguous.append(_candidate_row(mention.mention_id, found))
-            continue
-        chosen = found
-        if len(found) > 1:
-            chosen = _narrow(found, mention, scopes.get(mention.source_id))
         if len(chosen) != 1:
             ambiguous.append(_candidate_row(mention.mention_id, chosen))
             continue
         entity = chosen[0][0]
         key = _entity_key(entity)
-        if _human_rejects(tables, mention.mention_id, key):
+        current = decision_in_force(tables, mention.mention_id, key)
+        if current and current.decider == "human" and current.verdict == "not_same":
             unlinked.append(mention.mention_id)
             continue
-        tables.append_decision(
-            mention.mention_id,
-            key,
-            "same",
-            method="identifier",
-            score=None,
-            decider="rule",
-            decided_at=decided_at,
-        )
+        if current is None or current.verdict != "same":
+            tables.append_decision(
+                mention.mention_id, key, "same", method="identifier", score=None,
+                decider="rule", decided_at=decided_at,
+            )
         links.append((mention.mention_id, key))
 
     documents = {mention.source_id for mention in rows}
@@ -189,7 +256,7 @@ def link_identifiers(
         "ambiguous": len(ambiguous),
         "unlinked": len(unlinked),
         "n_mentions": len(rows),
-        "n_entities": len(prepared),
+        "n_entities": len(index.entities),
         "n_documents": len(documents),
         "n_ambiguous_candidates": candidates,
         "links": tuple(links),
@@ -228,27 +295,6 @@ def _mention_key(mention: Mention) -> tuple:
         mention.span_end,
         mention.mention_id,
     )
-
-
-def _matching(mention, entities, forms) -> list[tuple[IdentifiedEntity, str]]:
-    form = normalise(mention.text)
-    if form == "":
-        return []
-    found: list[tuple[IdentifiedEntity, str]] = []
-    for entity, (native_form, segment, segment_form) in zip(entities, forms):
-        if type_conflict(mention.type_hint, entity.type):
-            continue
-        if native_form == form:
-            found.append((entity, entity.native_id))
-            continue
-        if segment != entity.native_id and segment_form == form:
-            found.append((entity, segment))
-    return found
-
-
-def _forms(entity: IdentifiedEntity) -> tuple[str, str, str]:
-    segment = _last_segment(entity.native_id)
-    return normalise(entity.native_id), segment, normalise(segment)
 
 
 def _last_segment(native_id: str) -> str:
@@ -308,11 +354,6 @@ def _narrow(found, mention: Mention, scope: SourceScope | None):
 def _candidate_row(mention_id: int, found) -> tuple[int, tuple[str, ...]]:
     keys = tuple(sorted(_entity_key(item[0]) for item in found))
     return mention_id, keys
-
-
-def _human_rejects(tables: ResolutionTables, mention_id: int, entity_key: str) -> bool:
-    latest = tables.decision_for(mention_id, entity_key)
-    return latest is not None and latest.decider == "human" and latest.verdict == "not_same"
 
 
 def _entities(entities: Sequence[IdentifiedEntity]) -> tuple[IdentifiedEntity, ...]:

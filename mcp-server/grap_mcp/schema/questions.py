@@ -211,8 +211,8 @@ def same_signal(kg, signal: int) -> list[int]:
     ])
 
 
-def run_checks(kg, projection: dict) -> str:
-    """Print the eight questions for every node of the starting type."""
+def run_checks(kg, projection: dict, *, summary_only: bool = False) -> str:
+    """Return all eight answers and optionally limit console output to totals."""
     documents = projection["counts"]["documents"]
     requirements = _of_type(projection, "Requirement")
     signals = _of_type(projection, "Signal")
@@ -344,7 +344,12 @@ def run_checks(kg, projection: dict) -> str:
             )
 
     text = "\n".join(lines) + "\n"
-    print(text, end="")
+    if summary_only:
+        for line in lines:
+            if line.startswith("q"):
+                print(line)
+    else:
+        print(text, end="")
     return text
 
 

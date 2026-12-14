@@ -463,3 +463,58 @@ def test_a_run_that_is_not_ok_does_not_write_testpoints(tmp_path, capsys):
     assert code != 0, generated
     assert not (spec_out / "testpoints.json").exists()
     assert _STIMULUS not in generated
+
+
+def test_model_check_runs_real_generation_against_a_local_test_server(monkeypatch, capsys):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    import model_check
+
+    received = []
+    reply = _reply(_PEDAL, _LAMP)
+
+    class Server(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Server) as server:
+        monkeypatch.setenv("GRAP_LLM_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
+        monkeypatch.setenv("GRAP_LLM_MODEL", "fake")
+        monkeypatch.delenv("GRAP_LLM_EXTRA_BODY", raising=False)
+        monkeypatch.delenv("GRAP_LLM_API_KEY", raising=False)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            assert model_check.main([]) == 0
+            assert len(received) == 1
+            assert received[0]["model"] == "fake"
+            output = _captured(capsys)
+            assert "model_check=pass" in output and "elapsed_s=" in output
+            _assert_silent(output, _STIMULUS)
+            reply["cases"][0]["stimulus"] = ""
+            assert model_check.main([]) == 1
+            output = _captured(capsys)
+            assert "model_check=fail" in output and "failed-validation" in output
+            _assert_silent(output, _STIMULUS)
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_model_check_refuses_an_external_endpoint(monkeypatch, capsys):
+    import model_check
+    import urllib.request
+
+    monkeypatch.setenv("GRAP_LLM_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda *a, **k: 1 / 0)
+    assert model_check.main([]) == 1
+    assert "loopback" in _captured(capsys)

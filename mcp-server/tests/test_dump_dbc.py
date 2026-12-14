@@ -78,3 +78,13 @@ def test_hypercar_lap_dump_matches_loom_json():
 
 def test_parity_dbc_dump_matches_loom_json():
     _assert_dump_equals(_dump(FIXTURES / "parity.dbc"), _expected("parity.json"))
+
+
+def test_missing_cantools_gives_an_install_command_instead_of_a_traceback():
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(SCRIPT), "--dbc", "unused.dbc"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 2
+    assert "cantools" in result.stderr and "scripts/requirements.txt" in result.stderr
+    assert "Traceback" not in result.stderr

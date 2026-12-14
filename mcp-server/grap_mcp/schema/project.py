@@ -140,6 +140,10 @@ def _classify(item: SourceItem, schema: AutomotiveSchema) -> _Class:
         return _Class(_dbc_kind(schema, "message", "Frame"), _dbc_kind_name(schema, "message"), False, False, "DBC")
     if item.kind_hint == "signal" and "start_bit" in item.attributes:
         return _Class(_dbc_kind(schema, "signal", "Signal"), _dbc_kind_name(schema, "signal"), False, False, "DBC")
+    if item.kind_hint == "test_case":
+        return _Class("TestCase", item.attributes.get("status", ""), False, False, "JUnit")
+    if item.kind_hint == "information":
+        return _Class("Element", item.kind_hint, False, False, "ReqIF")
     if item.kind_hint in _REQIF_KINDS:
         return _Class("Requirement", item.kind_hint, False, False, "ReqIF")
     if item.kind_hint == "statement":
@@ -415,6 +419,9 @@ def _remaining_links(items, by_id, classes, folds, schema, built: _Built, kg) ->
             continue
         info = classes[key]
         for link in item.links:
+            if link.target_source_id is not None:
+                _write_plain(item, info, link, by_id, classes, built, kg)
+                continue
             if _targets_package(item, link, by_id):
                 continue
             link = _follow_folded(item.source_id, link, folds)
@@ -527,7 +534,7 @@ def _kind_is(kind: str, word: str) -> bool:
 
 
 def _write_plain(item, info, link, by_id, classes, built, kg) -> None:
-    target_key = (item.source_id, link.target_id)
+    target_key = (link.target_source_id or item.source_id, link.target_id)
     other = by_id.get(target_key)
     unresolved = other is None or classes[target_key].placeholder
     target_type = None if unresolved else classes[target_key].type_name
@@ -586,10 +593,11 @@ def _schema_relations() -> frozenset:
 
 
 def _target_node(built: _Built, kg, item: SourceItem, link: SourceLink, unresolved: bool) -> _Node:
-    key = (item.source_id, link.target_id)
+    source_id = link.target_source_id or item.source_id
+    key = (source_id, link.target_id)
     if not unresolved and key in built.typed:
         return built.typed[key]
-    return _ensure_placeholder(built, kg, item.source_id, link.target_id)
+    return _ensure_placeholder(built, kg, source_id, link.target_id)
 
 
 def _resolve(built: _Built, kg, source_id: str, end: _End) -> _Node:

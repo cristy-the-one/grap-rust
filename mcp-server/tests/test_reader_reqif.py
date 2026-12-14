@@ -487,3 +487,21 @@ def test_relation_with_missing_source_raises(tmp_path: Path):
     )
     with pytest.raises(Exception, match="SPEC-RELATION"):
         read_reqif(path, corpus_root=tmp_path)
+
+
+@pytest.mark.parametrize("kind", ["Information", "Rationale", "Comment", "Unclassified"])
+def test_non_requirement_types_stay_searchable_without_becoming_requirements(tmp_path, kind):
+    path = tmp_path / "context.reqif"
+    path.write_text(REQIF.replace('LONG-NAME="Requirement"', f'LONG-NAME="{kind}"'), encoding="utf-8")
+    item = read_reqif(path)[0]
+    assert item.kind_hint == "information"
+    assert item.text == "The vehicle shall remain controllable."
+
+
+def test_explicit_object_kind_on_a_generic_reqif_type(tmp_path):
+    path = tmp_path / "context.reqif"
+    data = REQIF.replace('LONG-NAME="ASIL"', 'LONG-NAME="Object Type"')
+    path.write_text(data.replace('THE-VALUE="D"', 'THE-VALUE="Information"'), encoding="utf-8")
+    items = read_reqif(path)
+    assert next(i for i in items if i.item_id == "_brake").kind_hint == "information"
+    assert items[0].kind_hint == "requirement"

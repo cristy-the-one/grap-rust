@@ -128,7 +128,7 @@ def _objects(content, file_path, definitions, enums, object_types) -> list[_Obje
             identifier,
             item_id,
             element.get("LONG-NAME") or "",
-            _kind(object_types[type_id]),
+            _kind(object_types[type_id], attributes),
             _item_text(attributes, xhtml_values),
             attributes,
         ))
@@ -230,17 +230,23 @@ def _item_text(attributes: dict[str, str], xhtml_values: list[str]) -> str:
     return ""
 
 
-def _kind(type_name: str) -> str:
-    folded = type_name.casefold()
-    if "heading" in folded:
-        return "heading"
-    if "parameter" in folded:
-        return "parameter"
-    if "definition" in folded:
-        return "definition"
-    if "table" in folded:
-        return "table"
-    return "requirement"
+def _kind(type_name: str, attributes: dict[str, str]) -> str:
+    """A generic export may name the individual object's type in a column."""
+    explicit = attributes.get("is_requirement", "").strip().casefold()
+    if explicit in {"true", "1", "yes"}:
+        return "requirement"
+    if explicit in {"false", "0", "no"}:
+        return "information"
+    for label in (attributes.get("object_type", ""), attributes.get("kind", ""), type_name):
+        folded = label.casefold()
+        for kind in ("heading", "parameter", "definition", "table"):
+            if re.search(rf"\b{kind}\b", folded):
+                return kind
+        if re.search(r"\b(?:info(?:rmation(?:al)?)?|note|rationale|comment|background)\b", folded):
+            return "information"
+        if "requirement" in folded or re.search(r"\breq\b", folded):
+            return "requirement"
+    return "information"
 
 
 def _heading_paths(content, by_ident, file_path) -> dict[str, list[str]]:

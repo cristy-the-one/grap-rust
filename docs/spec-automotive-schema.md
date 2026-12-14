@@ -261,7 +261,9 @@ be confirmed with the inventory tool (card AR-07) on real files.
 | ARXML ○ | diagnostic trouble codes and diagnostic events | `Fault` |
 | ARXML ○ | diagnostic services, data identifiers, routines | `DiagnosticService` |
 | ARXML | everything else, including runnables and events | `Element` |
-| ReqIF | specification object | `Requirement` |
+| ReqIF | identified requirement, heading, definition, parameter or table | `Requirement` |
+| ReqIF | information or unrecognized object type | `Element` with kind `information` |
+| JUnit | passing case with a unique, resolved verification tag | `TestCase` with a `verifies` edge to the requirement |
 | Specification PDF | bracketed, numbered item | `Requirement` |
 | Text extraction | one assertion | `Statement` |
 

@@ -1,0 +1,5 @@
+# Python dependencies for the automotive scripts. Build pygrap from this checkout.
+cantools>=45.1.2
+PyYAML>=6.0
+mcp>=1.0.0,<2
+openpyxl>=3.1

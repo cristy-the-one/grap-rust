@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.21)
+project(lamp_host LANGUAGES C)
+enable_testing()
+add_executable(test_sleep test_sleep.c)
+add_test(NAME sleep_entry COMMAND test_sleep)

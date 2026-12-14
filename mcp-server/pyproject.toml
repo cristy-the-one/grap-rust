@@ -12,7 +12,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # openpyxl is for scripts/split_reviewer_packet.py only. The server does not import it.
-dev = ["pytest>=8.0", "openpyxl>=3.1"]
+dev = ["pytest>=8.0", "pytest-xdist>=3.6", "openpyxl>=3.1"]
 
 [tool.setuptools]
 packages = ["grap_mcp"]

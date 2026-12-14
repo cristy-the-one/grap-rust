@@ -10,19 +10,27 @@ the machine. It needs only Python 3.11 or newer.
 
 ## Try it
 
-The page and the DBC in `examples/wiki-page/` are invented.
+The [lamp page](../examples/wiki-page/lamp_page.md) and its DBC are synthetic. After
+[installing the bindings and script dependencies](../README.md#start-here-for-automotive),
+run this from the checkout. No model server is needed.
 
 ```powershell
-python scripts/confluence_to_reqif.py examples/wiki-page/lamp_page.md --out run/lamp_spec.reqif `
-    --prefix LMP --id-map run/ids.json --dbc examples/wiki-page/lamp_bus.dbc --list
-python scripts/build_automotive_graph.py --reqif run/lamp_spec.reqif `
-    --dbc examples/wiki-page/lamp_bus.dbc --release R1 --out run/graph
+$demo = "target/lamp-demo"
+python scripts/confluence_to_reqif.py examples/wiki-page/lamp_page.md --out "$demo/lamp_spec.reqif" `
+    --prefix LMP --id-map "$demo/ids.json" --dbc examples/wiki-page/lamp_bus.dbc
+python scripts/build_automotive_graph.py --reqif "$demo/lamp_spec.reqif" `
+    --dbc examples/wiki-page/lamp_bus.dbc --release R1 --out "$demo/graph"
+python scripts/generate_test_spec.py --preflight --graph "$demo/graph" `
+    --scope-ids LMP-2.1-01,LMP-2.1-02,LMP-2.2-02
 ```
 
-Give the ReqIF a different file stem from the DBC. The build uses the stem as the source id
-and stops on a duplicate.
+The graph links **8 of 12 mentions**. Two requirements reach `KeepAlive` and one reaches
+`LampFault`. Each selected requirement has two context nodes, the signal and its frame.
+Try adding `LMP-1-01` to the scope. The overview has zero context, so preflight exits 1.
+`questions.txt` in the graph output contains all eight answers. Treat this file, the ID
+map and the other outputs as private for real inputs.
 
-The first command prints counts:
+The conversion step reports the following counts.
 
 ```text
 input format=markdown
@@ -57,9 +65,9 @@ choice.
 Every object has the type `Requirement`. The converter does not decide what is a
 requirement. It records the first modal verb it finds in the attribute `Keyword` (`shall`,
 `shall not`, `must`, `must not`, `should`, `may`, `will` or `none`) and marks text that says
-TBD or TBC in `OpenPoint`. `--scope normative` keeps only objects with `shall`, `must` or
-`should`. The default keeps everything, because an informal page states most testable facts
-without a modal verb.
+TBD or TBC in `OpenPoint`. `--scope normative` filters by this first modal (`shall`, `must` or
+`should`, including their negative forms). The default keeps every object. Keep that
+default to retain table rows, assignments and timing statements for review.
 
 ## Identifiers
 
@@ -85,19 +93,39 @@ and counts them:
 |---|---|---|
 | `message` | a message name | yes |
 | `qualified` | `Message.Signal` | yes |
-| `bare_unique` | a signal name that one message owns | no |
+| `bare_unique` | a bare name unique across all loaded buses | yes |
 | `ambiguous` | a signal name that several messages own | no |
 | `unknown` | looks like an identifier, not in the DBC | no |
 | `case_differs` | found, but written in another case than the DBC | yes |
 
-`--qualify-signals` rewrites each `bare_unique` name as `Message.Signal` and keeps the
-page wording in the attribute `OriginalText`. On the example page this raises the linked
-mentions from 3 to 6 of 10, and the signals reached by a requirement from 0 to 2 of 4.
-Identifiers are computed from the page wording, so they are the same with and without
-this option.
+The converter's name counts are a preview. The graph also recognizes hexadecimal frame IDs
+and checks collisions across the loaded sources. The two signals named `Level` need a
+qualifier, for example `LMP_CMD.Level`. Inspect `ambiguous.json` for alternatives.
+`--qualify-signals` remains available for external tools that require `Message.Signal`.
+Grap can use the original wording directly. An explicit [alias file](runbook-first-real-run.md#3-build-the-graph)
+can connect known pin names to their graph targets.
 
-A large `unknown` count means the page names things the DBC does not: pins, nets or
-internal variables. Those requirements will have no bus context for test generation.
+## Check a C host test
+
+The [synthetic test](../examples/wiki-page/host/test_sleep.c) checks all four combinations
+of wake and keep-alive inputs. Its `Test: sleep_entry Verifies: LMP-2.1-02` comment names
+the exact test registered in CMake. With CMake 3.21+, a C compiler and a generator installed,
+continue in the same shell.
+
+```powershell
+cmake -S examples/wiki-page/host -B "$demo/host"
+cmake --build "$demo/host" --config Release
+ctest --test-dir "$demo/host" -C Release --output-junit report.xml
+python scripts/build_automotive_graph.py --reqif "$demo/lamp_spec.reqif" `
+    --dbc examples/wiki-page/lamp_bus.dbc --release R1 --out "$demo/with-tests" `
+    --junit "$demo/host/report.xml" --test-source examples/wiki-page/host/test_sleep.c
+```
+
+Question 7 drops from 11 unverified items to 10. Only the sleep-entry item gained an
+incoming `verifies` edge. The report and source references, including SHA-256 digests,
+are on the edge in `projection.json`. This records a passing tagged host test. The engineer
+still needs to check what the assertions actually cover and that the report belongs to
+the same revision as the source.
 
 ## Other outputs
 

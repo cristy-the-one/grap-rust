@@ -9,15 +9,16 @@ load, every projection node's engine id must be a live graph node with
 the same label.
 
 ``--provider stub`` is the default. The stub marks nothing. No step reads
-gold/. Item text is not printed. Two inputs that share a source id (the
-file stem) stop at step 1 and name both paths. An ARXML file keeps the
-release recorded from its AUTOSAR schema. A mention that already has a
-decision in force is not sent to stage 1 again.
+gold/. Item text is not printed. Source ids use the file stem, adding
+extensions to resolve collisions. ARXML keeps its AUTOSAR release.
+Rebuilds refresh automatic identifier decisions and preserve reviews.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
+from collections import Counter
 import json
 import shutil
 import sys
@@ -32,9 +33,10 @@ if str(_MCP) not in sys.path:
 import pygrap  # noqa: E402
 
 from grap_mcp.kee.graph_store import GraphStore  # noqa: E402
-from grap_mcp.kee.llm import OpenAICompatProvider, StubProvider  # noqa: E402
+from grap_mcp.kee.llm import LocalModelError, LoopbackProvider, StubProvider  # noqa: E402
 from grap_mcp.kee.resolution.exact import (  # noqa: E402
     IdentifiedEntity,
+    IdentifierIndex,
     SourceScope,
     link_identifiers,
 )
@@ -46,7 +48,7 @@ from grap_mcp.kee.statements.mentions import write_statement_mentions  # noqa: E
 from grap_mcp.kee.statements.tables import StatementTables  # noqa: E402
 from grap_mcp.kee.statements.units import label_item  # noqa: E402
 from grap_mcp.readers.arxml import read_arxml  # noqa: E402
-from grap_mcp.readers.dbc import read_dbc  # noqa: E402
+from grap_mcp.readers.junit import read_junit  # noqa: E402
 from grap_mcp.readers.reqif import read_reqif  # noqa: E402
 from grap_mcp.schema.project import project_items  # noqa: E402
 from grap_mcp.schema.projection_store import (  # noqa: E402
@@ -57,7 +59,7 @@ from grap_mcp.schema.questions import run_checks  # noqa: E402
 
 # These are not entities a mention can resolve to. Item shares a native id
 # with the typed node; Source names the file; unresolved is a placeholder.
-_NOT_ENTITIES = frozenset({"Item", "Source", "unresolved", "Statement"})
+_NOT_ENTITIES = frozenset({"Item", "Source", "unresolved", "Statement", "TestCase"})
 
 
 class StepFailure(Exception):
@@ -110,6 +112,9 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         _execute(args)
+    except LocalModelError as exc:
+        print(f"model_error {exc}")
+        return 1
     except ProjectionMismatch as exc:
         print(f"step 3 (save) failed: {exc}")
         return 1
@@ -142,6 +147,14 @@ def _parser() -> argparse.ArgumentParser:
             "from the AUTOSAR schema"
         ),
     )
+    parser.add_argument(
+        "--aliases", type=Path, help="Local UTF-8 CSV with columns alias,entity_id",
+    )
+    parser.add_argument("--junit", type=Path, help="JUnit XML report for the current release")
+    parser.add_argument(
+        "--test-source", type=Path, action="append", default=[],
+        help="Test source with Verifies comments for --junit (repeatable)",
+    )
     parser.add_argument("--out", required=True, type=Path, help="Output directory")
     parser.add_argument(
         "--provider",
@@ -159,6 +172,7 @@ def _execute(args) -> None:
     _guard(3, "save", lambda: _load_if_present(out, graph_dir))
 
     items = _guard(1, "read", lambda: _read(args))
+    provider = _guard(4, "statements", lambda: _provider(args.provider))
     # The previous pair matched. Drop graph/ and projection.json together
     # so a failed step cannot leave one of them behind.
     _clear_saved_pair(out, graph_dir)
@@ -167,24 +181,25 @@ def _execute(args) -> None:
         kg, projection = _guard(2, "project", lambda: _project(graph_dir, items))
         _guard(3, "save", lambda: _save_step(graph_dir, projection, kg))
 
-        provider = _provider(args.provider)
+        index = _guard(1, "read", lambda: _index(items, projection, args.aliases))
         with GraphStore(str(out / "graph_store.db")) as store:
             statement_tables = StatementTables(store)
             resolution = ResolutionTables(store)
-            eligible = [item for item in items if item.kind_hint in _statement_item_kinds()]
+            kinds = _statement_item_kinds()
+            eligible = [item for item in items if item.kind_hint in kinds]
             _guard(4, "statements", lambda: _statements(eligible, provider, statement_tables))
             mentions = _guard(
-                5, "mentions", lambda: _mentions(eligible, statement_tables, resolution),
+                5, "mentions", lambda: _mentions(eligible, statement_tables, resolution, index),
             )
             _guard(
                 6, "resolve",
-                lambda: _resolve(mentions, items, projection, resolution),
+                lambda: _resolve(mentions, items, index, resolution, out),
             )
             _guard(
                 7, "edges",
                 lambda: _edges(eligible, statement_tables, resolution, kg, projection, graph_dir),
             )
-        _guard(8, "questions", lambda: _questions(kg, projection))
+        _guard(8, "questions", lambda: _questions(kg, projection, out))
     except Exception:
         _clear_saved_pair(out, graph_dir)
         raise
@@ -193,7 +208,7 @@ def _execute(args) -> None:
 def _guard(number: int, name: str, fn):
     try:
         return fn()
-    except (StepFailure, ProjectionMismatch):
+    except (StepFailure, ProjectionMismatch, LocalModelError):
         raise
     except Exception as exc:
         raise StepFailure(number, name, type(exc).__name__) from exc
@@ -211,6 +226,8 @@ def _load_if_present(out: Path, graph_dir: Path) -> None:
 def _clear_saved_pair(out: Path, graph_dir: Path) -> None:
     if graph_dir.exists():
         shutil.rmtree(graph_dir)
+    (out / "questions.txt").unlink(missing_ok=True)
+    (out / "ambiguous.json").unlink(missing_ok=True)
     projection_path = out / "projection.json"
     if projection_path.exists():
         projection_path.unlink()
@@ -219,59 +236,67 @@ def _clear_saved_pair(out: Path, graph_dir: Path) -> None:
 def _read(args) -> list:
     if not args.dbc and not args.arxml and not args.reqif:
         raise StepFailure(1, "read", "no source files")
-    duplicate = _duplicate_source_ids(args)
-    if duplicate:
-        raise StepFailure(1, "read", duplicate)
+    if args.test_source and not args.junit:
+        raise StepFailure(1, "read", "--test-source needs --junit")
+    if args.junit and not args.reqif:
+        raise StepFailure(1, "read", "--junit needs --reqif")
+    source_ids = _source_ids(args)
     items = []
     if args.dbc:
-        found = _read_files(read_dbc, args.dbc, args.release)
+        try:
+            from grap_mcp.readers.dbc import read_dbc
+        except ModuleNotFoundError as exc:
+            if exc.name != "cantools":
+                raise
+            raise StepFailure(
+                1, "read", "DBC decoding needs cantools. Run python -m pip install -r scripts/requirements.txt",
+            ) from exc
+        found = _read_files(read_dbc, args.dbc, args.release, source_ids)
         _print_read("dbc", found)
         items.extend(found)
     if args.arxml:
-        found = _read_arxml(args.arxml, args.release)
+        found = _read_arxml(args.arxml, args.release, source_ids)
         _print_read("arxml", found)
         items.extend(found)
     if args.reqif:
-        found = _read_files(read_reqif, args.reqif, args.release)
+        found = _read_files(read_reqif, args.reqif, args.release, source_ids)
         _print_read("reqif", found)
+        items.extend(found)
+    if args.junit:
+        found, counts = read_junit(
+            args.junit, args.test_source, items,
+            source_id=source_ids[args.junit], release=args.release,
+        )
+        print("step 1 (read) junit " + " ".join(f"{key}={value}" for key, value in counts.items()))
         items.extend(found)
     return items
 
 
-def _duplicate_source_ids(args) -> str | None:
-    """One source id is the file stem. Two inputs must not share one."""
-    owners: dict[str, list[str]] = {}
-
-    def add(source_id: str, path: str) -> None:
-        owners.setdefault(source_id, []).append(path)
-
-    for path in args.dbc:
-        add(Path(path).stem, str(path))
-    for path in args.reqif:
-        add(Path(path).stem, str(path))
+def _source_ids(args) -> dict[Path, str]:
+    paths = [Path(p) for p in (*args.dbc, *args.reqif)]
     if args.arxml:
-        first = min(args.arxml, key=lambda path: Path(path).as_posix())
-        add(Path(first).stem, str(first))
-    collisions = [
-        (source_id, paths)
-        for source_id, paths in owners.items()
-        if len(paths) > 1
-    ]
-    if not collisions:
-        return None
-    parts = []
-    for source_id, paths in sorted(collisions):
-        parts.append(
-            f"duplicate source id {source_id!r} for {' and '.join(paths)}"
-        )
-    return "; ".join(parts)
+        paths.append(min(map(Path, args.arxml), key=Path.as_posix))
+    if args.junit:
+        paths.append(args.junit)
+    stems = Counter(p.stem for p in paths)
+    owners = {}
+    for path in paths:
+        name = path.name if stems[path.stem] > 1 else path.stem
+        if name in owners:
+            raise StepFailure(1, "read", f"duplicate source id {name!r} for {owners[name]} and {path}")
+        owners[name] = path
+    return {path: name for name, path in owners.items()}
 
 
-def _read_files(reader, paths, release: str) -> list:
+def _read_files(reader, paths, release: str, source_ids) -> list:
     items = []
     for path in paths:
         try:
-            items.extend(reader(path, corpus_root=Path(path).parent))
+            source_id = source_ids[Path(path)]
+            rows = reader(path, corpus_root=Path(path).parent)
+            if source_id != Path(path).stem:
+                rows = [replace(item, source_id=source_id) for item in rows]
+            items.extend(rows)
         except StepFailure:
             raise
         except Exception as exc:
@@ -279,9 +304,9 @@ def _read_files(reader, paths, release: str) -> list:
     return _with_release(items, release)
 
 
-def _read_arxml(paths, release: str) -> list:
+def _read_arxml(paths, release: str, source_ids) -> list:
     ordered = sorted((Path(path) for path in paths), key=lambda path: path.as_posix())
-    source_id = ordered[0].stem
+    source_id = source_ids[ordered[0]]
     try:
         items, _report = read_arxml(ordered, source_id=source_id)
     except StepFailure:
@@ -348,7 +373,7 @@ def _provider(name: str):
         # "{}" is not a marking reply, so no unit is marked.
         return StubProvider()
     if name == "local":
-        return OpenAICompatProvider()
+        return LoopbackProvider()
     raise StepFailure(4, "statements", f"unknown provider {name}")
 
 
@@ -378,13 +403,14 @@ def _statements(eligible, provider, statement_tables) -> None:
     )
 
 
-def _mentions(eligible, statement_tables, resolution) -> list:
+def _mentions(eligible, statement_tables, resolution, index) -> list:
     found = []
     written = 0
     for item in eligible:
         statements = statement_tables.statements_for_item(item.source_id, item.item_id)
         ids = write_statement_mentions(
             resolution, item.text, item.source_id, item.item_id, statements,
+            is_reference=index.is_reference,
         )
         written += len(ids)
         found.extend(resolution.mentions_for_item(item.source_id, item.item_id))
@@ -396,37 +422,66 @@ def _mentions(eligible, statement_tables, resolution) -> list:
     return found
 
 
-def _resolve(mentions, items, projection, resolution) -> None:
+def _resolve(mentions, items, index, resolution, out) -> None:
     print("step 6 (resolve)")
-    pending = [
-        mention for mention in mentions
-        if not _already_decided(resolution, mention)
-    ]
-    link_identifiers(
-        resolution,
-        pending,
-        _entities(projection),
-        sources=_sources(items),
-        decided_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    )
+    previous = {}
+    pending = []
+    for mention in mentions:
+        mid = mention.mention_id
+        keys = resolution.conn.execute(
+            "SELECT DISTINCT entity_key FROM link_decisions WHERE mention_id = ?", (mid,),
+        )
+        decisions = [decision_in_force(resolution, mid, row["entity_key"]) for row in keys]
+        firm = [row for row in decisions if row is not None]
+        if any(row.decider != "rule" or row.method != "identifier" for row in firm):
+            continue  # Keep human reviews and decisions made by later stages.
+        previous[mid] = [row.entity_key for row in firm if row.verdict == "same"]
+        pending.append(mention)
+
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    report = link_identifiers(resolution, pending, index, sources=_sources(items), decided_at=now)
+    # A new bus or a changed alias may invalidate an earlier automatic link.
+    linked = dict(report["links"])
+    for mid, keys in previous.items():
+        for key in keys:
+            if linked.get(mid) != key:
+                resolution.append_decision(mid, key, "not_same", "identifier", None, "rule", now)
+
+    by_id = {m.mention_id: m for m in pending}
+    ambiguous = []
+    for mid, keys in report["ambiguous_mentions"]:
+        m = by_id[mid]
+        ambiguous.append({
+            "source_id": m.source_id, "item_id": m.item_id, "mention_id": mid,
+            "start": m.span_start, "end": m.span_end, "candidates": keys,
+        })
+    (out / "ambiguous.json").write_text(json.dumps(ambiguous, indent=2) + "\n", encoding="utf-8")
 
 
-def _already_decided(tables, mention) -> bool:
-    """True when the mention already has a decision in force."""
-    mention_id = getattr(mention, "mention_id", None)
-    if isinstance(mention_id, bool) or not isinstance(mention_id, int):
-        return False
-    rows = tables.conn.execute(
-        "SELECT DISTINCT entity_key FROM link_decisions WHERE mention_id = ?",
-        (mention_id,),
-    ).fetchall()
-    return any(
-        decision_in_force(tables, mention_id, row["entity_key"]) is not None
-        for row in rows
-    )
+def _index(items, projection, path: Path | None) -> IdentifierIndex:
+    aliases = []
+    if path:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            rows = csv.reader(stream, strict=True)
+            if next(rows, []) != ["alias", "entity_id"]:
+                raise StepFailure(1, "read", "expected CSV header alias,entity_id")
+            for row in rows:
+                if len(row) != 2:
+                    raise StepFailure(1, "read", f"invalid alias row {rows.line_num}")
+                aliases.append((row[0].strip(), row[1].strip()))
+    try:
+        return IdentifierIndex(_entities(projection, items), aliases)
+    except ValueError as exc:
+        if aliases:
+            raise StepFailure(1, "read", "expected identifier aliases with unique targets") from exc
+        raise
 
 
-def _entities(projection) -> list[IdentifiedEntity]:
+def _entities(projection, items) -> list[IdentifiedEntity]:
+    frames = {
+        (item.source_id, item.item_id): item.attributes.get("frame_id")
+        for item in items if item.kind_hint == "message"
+    }
     found = []
     seen = set()
     for node in projection["nodes"]:
@@ -448,6 +503,7 @@ def _entities(projection) -> list[IdentifiedEntity]:
             native_id=native_id,
             source_id=source_id,
             release=_node_release(node, source_id),
+            frame_id=frames.get((source_id, native_id)),
         ))
     return found
 
@@ -506,9 +562,10 @@ def _edges(eligible, statement_tables, resolution, kg, projection, graph_dir) ->
     save_graph_and_projection(graph_dir, projection, kg)
 
 
-def _questions(kg, projection) -> None:
+def _questions(kg, projection, out) -> None:
     print("step 8 (questions)")
-    run_checks(kg, projection)
+    details = run_checks(kg, projection, summary_only=True)
+    (out / "questions.txt").write_text(details, encoding="utf-8")
 
 
 def _same_label(kg, node) -> bool:

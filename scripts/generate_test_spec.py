@@ -7,17 +7,21 @@
 ``--graph`` is the ``--out`` directory of ``scripts/build_automotive_graph.py``
 (``graph/`` and ``projection.json``). The graph and the projection are loaded
 with that script's loader, including its label check. ``stub`` reads one §5
-JSON reply from ``--stub-reply``. ``local`` is ``OpenAICompatProvider()``.
+JSON reply from ``--stub-reply``. ``local`` is ``LoopbackProvider()``.
 Emitted documents go to ``<out>/emitted``. When the recorded status is ``ok``,
 the last draft is written to ``<out>/specification.json`` and the testpoints
 document to ``<out>/testpoints.json``. Otherwise those files are not written.
-Requirement text, the prompt, and the reply are not printed.
+Use --graph DIR --scope-ids ID[,ID...] --preflight to test reachability
+without a workspace or provider. Local generation enforces this check.
+--keep-rejected DIR saves only the last failed draft and validation issues
+in a new directory. No prompt, requirement passage or issue value is printed.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -28,9 +32,11 @@ if str(_SCRIPTS) not in sys.path:
 import build_automotive_graph as graph_cmd  # noqa: E402
 
 import pygrap  # noqa: E402
-from grap_mcp.kee.llm import OpenAICompatProvider, StubProvider  # noqa: E402
-from grap_mcp.procedure_context import as_testpoints, fetch_context, format_summary  # noqa: E402
-from grap_mcp.procedure_model import run_generate_test_spec  # noqa: E402
+from grap_mcp.kee.llm import LocalModelError, LoopbackProvider, StubProvider  # noqa: E402
+from grap_mcp.procedure_context import (  # noqa: E402
+    ScopeError, as_testpoints, fetch_context, format_summary, select_requirements,
+)
+from grap_mcp.procedure_model import ModelError, run_generate_test_spec  # noqa: E402
 
 _POSITIVE_FIELDS = (
     "preconditions",
@@ -43,10 +49,19 @@ _POSITIVE_FIELDS = (
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.provider == "stub" and args.stub_reply is None:
-        parser.error("--stub-reply is required with --provider stub")
+    if not args.preflight:
+        if not all((args.provider, args.workspace, args.run_id, args.out)):
+            parser.error("generation requires --provider, --workspace, --run-id and --out")
+        if args.provider == "stub" and args.stub_reply is None:
+            parser.error("--stub-reply is required with --provider stub")
+        if args.keep_rejected is not None and args.keep_rejected.exists():
+            print("rejected draft directory already exists")
+            return 1
     try:
         return _execute(args)
+    except LocalModelError as exc:
+        print(f"model_error {exc}")
+        return 1
     except graph_cmd.ProjectionMismatch as exc:
         print(str(exc))
         return 1
@@ -62,24 +77,39 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help="Output directory of build_automotive_graph.py (graph/ and projection.json)",
     )
-    parser.add_argument("--workspace", required=True, type=Path)
-    parser.add_argument("--run-id", required=True)
+    parser.add_argument(
+        "--preflight", action="store_true",
+        help="Report context counts per requirement and stop before generation",
+    )
+    parser.add_argument(
+        "--keep-rejected", type=Path, metavar="DIR",
+        help="On failed validation, write the last draft and issues in a fresh private directory",
+    )
+    parser.add_argument("--workspace", type=Path)
+    parser.add_argument("--run-id")
     parser.add_argument(
         "--scope-ids",
         help="Requirement ids, separated by commas",
     )
-    parser.add_argument("--provider", required=True, choices=("stub", "local"))
+    parser.add_argument("--provider", choices=("stub", "local"))
     parser.add_argument(
         "--stub-reply",
         type=Path,
         help="§5 JSON reply. Required when --provider is stub",
     )
-    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--out", type=Path)
     return parser
 
 
 def _execute(args) -> int:
     kg, projection = graph_cmd.load_graph_and_projection(Path(args.graph) / "graph")
+    scope = _scope(args.scope_ids)
+    # Stub replies are also used to replay isolated validation fixtures.
+    if args.preflight or args.provider == "local":
+        if not _preflight(kg, projection, scope):
+            return 1
+        if args.preflight:
+            return 0
     workspace_dir = Path(args.workspace)
     workspace_dir.mkdir(parents=True, exist_ok=True)
     workspace = pygrap.Workspace.open(str(workspace_dir))
@@ -92,9 +122,12 @@ def _execute(args) -> int:
             workspace_dir,
             out / "emitted",
             run_id=args.run_id,
-            scope=_scope(args.scope_ids),
+            scope=scope,
             provider=_provider(args),
         )
+    except (ModelError, json.JSONDecodeError):
+        print("model_error invalid_reply")
+        return 1
     except RuntimeError as exc:
         # The provider's own text can quote the reply. Print only the class.
         print(f"model_error finish_reason={_model_finish_reason(exc)}")
@@ -116,7 +149,10 @@ def _execute(args) -> int:
         print(f"{args.run_id} {spec_path}")
         print(format_summary(document))
         return 0
-    print(f"{recorded.status} n_issues={_issue_count(recorded)}")
+    issues = _last_issues(recorded)
+    print(f"{recorded.status} n_issues={len(issues)}")
+    if args.keep_rejected and recorded.status == "failed-validation" and result.drafts:
+        _keep_rejected(args.keep_rejected, recorded, result.drafts[-1], issues)
     return 1
 
 
@@ -171,31 +207,67 @@ def _model_finish_reason(exc: BaseException) -> str:
 
 def _provider(args):
     if args.provider == "local":
-        return OpenAICompatProvider()
+        return LoopbackProvider()
     text = Path(args.stub_reply).read_text(encoding="utf-8")
     return StubProvider(responses=[text])
 
 
 def _scope(raw: str | None):
     if raw is None:
-        return None
-    ids = [part.strip() for part in raw.split(",") if part.strip() != ""]
-    if not ids:
-        return None
-    return {"ids": ids}
+        return {"source": "corpus"}  # Match the shipped procedure's default.
+    return {"ids": [part.strip() for part in raw.split(",")]}
 
 
-def _issue_count(recorded) -> int:
-    """Issues on the last failed validation. Their text is not used."""
+def _safe_id(value: str) -> str:
+    """A model-supplied case id or imported item id must not print arbitrary text."""
+    return value if re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", value) else "(redacted)"
+
+
+def _preflight(kg, projection, scope) -> bool:
+    try:
+        selected = select_requirements(kg, projection, scope)
+        groups = fetch_context(kg, projection, selected)["requirements"]
+    except ScopeError:
+        print("preflight failed: unknown or invalid scope or graph context")
+        return False
+    empty = 0
+    for i, group in enumerate(groups, 1):
+        count = len(group["nodes"])
+        print(f"scope={i} id={_safe_id(group['item_id'])} context_nodes={count}")
+        empty += count == 0
+    if not groups or empty:
+        print(f"preflight failed: requirements={len(groups)} empty_context={empty}")
+        return False
+    return True
+
+
+def _keep_rejected(directory, recorded, draft, issues):
+    for case, check in sorted({(issue["case"], issue["check"]) for issue in issues}):
+        print(f"case={_safe_id(case)} check={_safe_id(check)}")
+    review = {"status": recorded.status, "draft": draft, "issues": issues}
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+        with (directory / "rejected.json").open("x", encoding="utf-8") as file:
+            json.dump(review, file, ensure_ascii=False, indent=2)
+            file.write("\n")
+    except OSError:
+        print("could not save rejected draft")
+
+
+def _last_issues(recorded) -> list[dict]:
+    """The final validation round, excluding earlier repair attempts."""
     failed = [
         event
         for event in recorded.events
         if event.get("event_type") == "procedure_check_failed"
     ]
     if not failed:
-        return 0
+        return []
     last = max(event["iteration"] for event in failed)
-    return sum(1 for event in failed if event["iteration"] == last)
+    return [
+        {key: event[key] for key in ("case", "check", "value")}
+        for event in failed if event["iteration"] == last
+    ]
 
 
 if __name__ == "__main__":

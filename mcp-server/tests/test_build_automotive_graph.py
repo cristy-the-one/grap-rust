@@ -8,6 +8,7 @@ with mismatched=1.
 
 import csv
 import importlib.util
+import json
 import re
 import sqlite3
 import sys
@@ -31,6 +32,7 @@ from grap_mcp.kee.resolution.review import (  # noqa: E402
     import_review_list,
 )
 from grap_mcp.kee.resolution.tables import ResolutionTables  # noqa: E402
+from grap_mcp.procedure_context import as_testpoints, fetch_context, select_requirements  # noqa: E402
 from grap_mcp.readers.arxml import read_arxml  # noqa: E402
 
 
@@ -77,8 +79,6 @@ def _counts(text: str) -> list[tuple[str, str]]:
 
 
 def _argv(tmp_path: Path, out: Path, *, reqif_only: bool = False) -> list[str]:
-    # Distinct stems. The committed fixtures stay named vehicle.*; sharing a
-    # stem would be a duplicate source id.
     dbc = tmp_path / "network.dbc"
     reqif = tmp_path / "requirements.reqif"
     dbc.write_text(DBC, encoding="utf-8")
@@ -540,3 +540,180 @@ def _write_sheet(path: Path, rows) -> None:
         writer = csv.DictWriter(handle, fieldnames=list(COLUMNS), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
+
+
+_LAMP = _SCRIPTS.parent / "examples" / "wiki-page" / "lamp_bus.dbc"
+
+
+def _lamp_args(tmp_path, text, *, stem="spec"):
+    reqif = tmp_path / f"{stem}.reqif"
+    reqif.write_text(REQIF.replace(_ITEM_TEXT[0], text), encoding="utf-8")
+    return [
+        "--dbc", str(_LAMP), "--reqif", str(reqif),
+        "--release", "R1", "--out", str(tmp_path / "out"),
+    ]
+
+
+def _needs(tmp_path):
+    kg, projection = cmd.load_graph_and_projection(tmp_path / "out" / "graph")
+    scope = select_requirements(kg, projection, ["_parent"])
+    context = fetch_context(kg, projection, scope)
+    return set(as_testpoints(projection, context)["testpoints"][0]["needs"])
+
+
+def test_lamp_names_reach_dbc_without_rewriting_the_requirement(tmp_path, capsys):
+    text = "If keep_alive==1 the ECU shall report LampFault and Level."
+    assert cmd.main(_lamp_args(tmp_path, text)) == 0
+    assert {"LMP_CMD.KeepAlive", "LMP_STATUS.LampFault"} <= _needs(tmp_path)
+    assert not any(name.endswith(".Level") for name in _needs(tmp_path))
+    report = json.loads((tmp_path / "out" / "ambiguous.json").read_text(encoding="utf-8"))
+    assert len(report) == 1
+    row = report[0]
+    assert row["item_id"] == "_parent" and row["source_id"] == "spec"
+    assert text[row["start"]:row["end"]] == "Level"
+    assert row["candidates"] == [
+        "Signal | lamp_bus@R1 | LMP_CMD.Level", "Signal | lamp_bus@R1 | LMP_STATUS.Level",
+    ]
+    assert "Level" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Read LMP_CMD.Level.", "LMP_CMD.Level"),
+    ("Check 0X000120 every 100 ms.", "LMP_CMD"),
+    ("Observe lampFault.", "LMP_STATUS.LampFault"),
+    ("Check keepalive.", "LMP_CMD.KeepAlive"),
+    ("Check lmp_cmd.keepalive.", "LMP_CMD.KeepAlive"),
+])
+def test_direct_mentions_and_mixed_file_extensions(tmp_path, text, expected):
+    assert cmd.main(_lamp_args(tmp_path, text, stem="lamp_bus")) == 0
+    assert expected in _needs(tmp_path)
+
+
+def test_dont_match_substrings_unknown_qualifiers_or_decimal_values(tmp_path):
+    text = "Check Lost.KeepAlive, Level1, Wrong.LampFault and 288 every 100 ms."
+    assert cmd.main(_lamp_args(tmp_path, text)) == 0
+    assert _needs(tmp_path) == set()
+
+
+def test_second_bus_retracts_previously_unique_matches_and_rerun_is_stable(tmp_path):
+    argv = _lamp_args(tmp_path, "Send KeepAlive in 0x120.")
+    out = tmp_path / "out"
+    assert cmd.main(argv) == 0
+    assert "LMP_CMD.KeepAlive" in _needs(tmp_path)
+    other = tmp_path / "other.dbc"
+    other.write_text(_LAMP.read_text().replace("LMP_CMD", "OTHER"), encoding="utf-8")
+    both = argv + ["--dbc", str(other)]
+    assert cmd.main(both) == 0
+    assert _needs(tmp_path) == set()
+    assert len(json.loads((out / "ambiguous.json").read_text())) == 2
+    count = _link_decision_count(out)
+    assert cmd.main(both) == 0
+    assert _link_decision_count(out) == count
+    assert cmd.main(argv) == 0
+    assert "LMP_CMD.KeepAlive" in _needs(tmp_path)
+    assert json.loads((out / "ambiguous.json").read_text()) == []
+
+
+def test_aliases_are_local_and_removed_aliases_do_not_survive(tmp_path):
+    argv = _lamp_args(tmp_path, "Sample Wake and FLT_N every 10 ms.")
+    aliases = tmp_path / "names.csv"
+    aliases.write_text(
+        "alias,entity_id\nWake,LMP_CMD.KeepAlive\nFLT_N,Signal | lamp_bus@R1 | LMP_STATUS.LampFault\n",
+        encoding="utf-8",
+    )
+    assert cmd.main(argv + ["--aliases", str(aliases)]) == 0
+    assert {"LMP_CMD.KeepAlive", "LMP_STATUS.LampFault"} <= _needs(tmp_path)
+    assert cmd.main(argv) == 0
+    assert _needs(tmp_path) == set()
+
+
+def test_new_alias_preserves_existing_human_veto_on_another_token(tmp_path):
+    argv = _lamp_args(tmp_path, "Send KeepAlive when Pin is high.")
+    assert cmd.main(argv) == 0
+    with GraphStore(str(tmp_path / "out" / "graph_store.db")) as store:
+        tables = ResolutionTables(store)
+        mid = next(m.mention_id for m in tables.mentions_for_item("spec", "_parent")
+                   if m.text == "KeepAlive")
+        tables.append_decision(
+            mid, "Signal | lamp_bus@R1 | LMP_CMD.KeepAlive",
+            "not_same", "review", None, "human", "2026-12-14",
+        )
+    aliases = tmp_path / "names.csv"
+    aliases.write_text("alias,entity_id\nPin,LMP_STATUS.LampFault\n", encoding="utf-8")
+    assert cmd.main(argv + ["--aliases", str(aliases)]) == 0
+    needs = _needs(tmp_path)
+    assert "LMP_CMD.KeepAlive" not in needs and "LMP_STATUS.LampFault" in needs
+
+
+def test_conflicting_alias_cannot_override_a_real_signal(tmp_path):
+    argv = _lamp_args(tmp_path, "Send KeepAlive.")
+    aliases = tmp_path / "names.csv"
+    aliases.write_text("alias,entity_id\nKeepAlive,LMP_STATUS.LampFault\n", encoding="utf-8")
+    assert cmd.main(argv + ["--aliases", str(aliases)]) == 0
+    assert _needs(tmp_path) == set()
+    assert len(json.loads((tmp_path / "out" / "ambiguous.json").read_text())) == 1
+
+
+@pytest.mark.parametrize("data", [
+    "name,id\nSecret,LMP_CMD.KeepAlive", "alias,entity_id\nSecret,Missing",
+    "alias,entity_id\nSecret,Level", "alias,entity_id\nSecret",
+])
+def test_bad_alias_files_fail_without_printing_their_contents(tmp_path, data, capsys):
+    argv = _lamp_args(tmp_path, "Send KeepAlive.")
+    aliases = tmp_path / "names.csv"
+    aliases.write_text(data, encoding="utf-8")
+    assert cmd.main(argv + ["--aliases", str(aliases)]) == 1
+    output = capsys.readouterr().out
+    assert "Secret" not in output and "step 1 (read) failed" in output
+
+
+def test_preflight_reports_every_id_before_refusing_a_mixed_scope(tmp_path, capsys):
+    import generate_test_spec as generate
+
+    assert cmd.main(_lamp_args(tmp_path, "Send KeepAlive.")) == 0
+    capsys.readouterr()
+    args = ["--preflight", "--graph", str(tmp_path / "out"), "--scope-ids"]
+    assert generate.main([*args, "_parent"]) == 0
+    assert generate.main([*args, "_parent,_brake"]) == 1
+    output = capsys.readouterr().out
+    assert re.search(r"id=_parent context_nodes=[1-9]", output)
+    assert "id=_brake context_nodes=0" in output and "preflight failed" in output
+    assert "KeepAlive" not in output
+
+
+def test_information_stays_in_the_graph_without_a_verification_obligation(tmp_path):
+    argv = _lamp_args(tmp_path, "Send KeepAlive.")
+    path = tmp_path / "spec.reqif"
+    source = path.read_text(encoding="utf-8")
+    path.write_text(source.replace('LONG-NAME="Requirement"', 'LONG-NAME="Information"'), encoding="utf-8")
+    assert cmd.main(argv) == 0
+    projection = cmd.load_projection(tmp_path / "out" / "projection.json")
+    assert {(n["type"], n["kind"]) for n in projection["nodes"] if n["native_id"] == "_parent"} == {
+        ("Element", "information"), ("Item", "information"),
+    }
+    details = (tmp_path / "out" / "questions.txt").read_text(encoding="utf-8")
+    assert "_parent" not in details.split("q7 ")[1].split("q8 ")[0]
+
+
+def test_wiki_page_needs_no_qualification_and_no_model(tmp_path, capsys):
+    import confluence_to_reqif as convert
+    import generate_test_spec as generate
+
+    reqif = tmp_path / "lamp_spec.reqif"
+    assert convert.main([
+        str(_LAMP.with_name("lamp_page.md")), "--out", str(reqif), "--prefix", "LMP",
+    ]) == 0
+    out = tmp_path / "graph"
+    assert cmd.main([
+        "--dbc", str(_LAMP), "--reqif", str(reqif), "--release", "R1", "--out", str(out),
+    ]) == 0
+    ids = ["LMP-2.1-01", "LMP-2.1-02", "LMP-2.2-02"]
+    assert generate.main(["--preflight", "--graph", str(out), "--scope-ids", ",".join(ids)]) == 0
+    kg, projection = cmd.load_graph_and_projection(out / "graph")
+    scope = select_requirements(kg, projection, ids)
+    context = fetch_context(kg, projection, scope)
+    needs = [row["needs"] for row in as_testpoints(projection, context)["testpoints"]]
+    assert "LMP_CMD.KeepAlive" in needs[0] and "LMP_CMD.KeepAlive" in needs[1]
+    assert "LMP_STATUS.LampFault" in needs[2]
+    output = capsys.readouterr().out
+    assert "KeepAlive" not in output and "LampFault" not in output

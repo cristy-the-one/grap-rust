@@ -19,11 +19,11 @@ _MCP = Path(__file__).resolve().parents[1] / "mcp-server"
 if str(_MCP) not in sys.path:
     sys.path.insert(0, str(_MCP))
 
-from grap_mcp.readers.dbc import read_dbc  # noqa: E402
-
 
 def dump_dbc(path: str | Path) -> dict:
     """The loom-dbc-dump/1 object for one DBC file."""
+    from grap_mcp.readers.dbc import read_dbc
+
     items = read_dbc(path)
     messages = {
         item.item_id: item for item in items if item.kind_hint == "message"
@@ -107,9 +107,15 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--dbc", required=True, type=Path)
     args = parser.parse_args(argv)
-    document = dump_dbc(args.dbc)
+    try:
+        document = dump_dbc(args.dbc)
+    except ModuleNotFoundError as exc:
+        if exc.name != "cantools":
+            raise
+        parser.error("DBC decoding needs cantools. Run python -m pip install -r scripts/requirements.txt")
     sys.stdout.write(json.dumps(document, indent=2, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     main()
