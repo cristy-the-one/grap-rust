@@ -141,6 +141,13 @@ sees the held-out CAN capture. Inspect the two frames that select
 50,000 µs, export the Rust controllers, or trace a contradictory
 observation back to the original rows. The core workflow needs only Python.
 
+**Discover hidden variables** with the
+[context search](docs/hidden-variables.md). A queue defers some jobs after
+two retries. Economy mode and backlog predict the same outcomes until
+Grap proposes changing one of them alone. See which measurement survives
+the test, or find the fewest possible startup modes when identical input
+histories produce different answers.
+
 **Compare signals carried by different CAN messages** with
 [asynchronous signal analysis](docs/signal-delays.md). Ambient light
 and lamp status initially agree, leaving four possible rules for display

@@ -6,19 +6,27 @@ import json
 from . import hidden, state_certificate
 
 
-def record(graph, report):
-    index = dict(sources={}, candidates={}, conflicts=[], experiments=[])
-    sources, rows, models = index["sources"], {}, index["candidates"]
+def _recordings(graph, report):
+    sources, rows, runs = {}, {}, {}
     for file in report["recordings"]["sources"]:
         sources[file["id"]] = graph.add_node(file["sha256"], "Recording")
     for run in report["recordings"]["runs"]:
         node = graph.add_node(run["id"], "RecordedRun")
+        runs[run["id"]] = node
         graph.add_edge(sources[run["source"]], node, 1.0, dict(role="contains", split=run["split"]))
         for i, step in enumerate(run["steps"], 1):
             row = graph.add_node(f'{run["id"]} / line {step["line"]}', "RecordedObservation")
             rows[run["id"], step["line"]] = row
             graph.add_edge(node, row, 1.0, dict(role="observed", step=i, event=step["event"],
                                                us=str(step["us"]), output=step["output"], line=step["line"]))
+
+    return sources, rows, runs
+
+
+def record(graph, report):
+    sources, rows, _ = _recordings(graph, report)
+    models = {}
+    index = dict(sources=sources, candidates=models, conflicts=[], experiments=[])
 
     def support(node, ref, role, **extra):
         graph.add_edge(node, rows[ref["run"], ref["line"]], 1.0, dict(role=role, output=ref["output"], **extra))
@@ -461,5 +469,70 @@ def record_memory(graph, report):
             for ref in report["holdout"]["observations"][i]:
                 observed = samples[ref["run"], ref["line"], "response"]
                 graph.add_edge(trial, observed, 1.0, dict(role="observed_at", value=ref["observed"]))
+    graph.save()
+    return index
+
+
+def record_context(graph, report):
+    sources, observations, runs = _recordings(graph, report)
+    study = graph.add_node(report["config"]["target"], "ContextStudy")
+    index = dict(study=study, sources=sources, runs=runs, candidates={}, experiments={}, modes={}, conflicts=[])
+    if context := report["recordings"].get("context"):
+        profile = graph.add_node(context["sha256"], "ContextProfile")
+        graph.add_edge(study, profile, 1.0, dict(role="specified_by"))
+    for source in report["recordings"]["sources"]:
+        graph.add_edge(study, sources[source["id"]], 1.0, dict(role="uses", split=source["split"]))
+
+    def observed(row):
+        return observations[row["run"], row["line"]]
+
+    fit = report["fit"]
+    train, test = report["training"], report["validation"]
+    groups = report["collisions"] or ([fit["witness"]] if "witness" in fit else [])
+    rows = train + test
+    for i, group in enumerate(groups, 1):
+        conflict = graph.add_node(f"Disagreement {i}", "TraceConflict")
+        index["conflicts"].append(conflict)
+        basis = "history" if report["collisions"] else "available_variables"
+        graph.add_edge(study, conflict, 1.0, dict(role="conflicts_on", basis=basis))
+        for j in group:
+            graph.add_edge(conflict, observed(rows[j]), 1.0, dict(role="disagrees_at", output=rows[j]["output"]))
+    for c in fit["candidates"]:
+        node = index["candidates"][c["id"]] = graph.add_node(c["id"], "ContextHypothesis")
+        graph.add_edge(study, node, 1.0, dict(role="considers", cost=c["cost"],
+                                              recommended=c["id"] == report["instrumentation"].get("candidate")))
+        variables = {}
+        for name in c["variables"]:
+            var = variables[name] = graph.add_node(f'{c["id"]} / {name}', "ContextVariable")
+            graph.add_edge(node, var, 1.0, dict(role="requires", variable=name))
+        for i, (term, pair) in enumerate(zip(c["terms"], c["witnesses"], strict=True), 1):
+            contrast = graph.add_node(f'{c["id"]} / test {i}', "ContextContrast")
+            graph.add_edge(variables[term["variable"]], contrast, 1.0,
+                           dict(role="necessary_for", predicate=json.dumps(term)))
+            for row in pair:
+                graph.add_edge(contrast, observed(train[row]), 1.0, dict(role="compares", output=train[row]["output"]))
+    for score in report.get("holdout", {}).get("scores", []):
+        node = index["candidates"][score["id"]]
+        for failure in score["failures"][:1]:
+            row = test[failure["row"]]
+            graph.add_edge(node, observed(row), 1.0, dict(role="refuted_at", predicted=failure["predicted"],
+                                                        output=row["output"]))
+        if score["unknown"]:
+            graph.add_edge(node, observed(test[score["unknown"][0]]), 1.0, dict(role="uncovered_at"))
+    for probe in fit.get("plan", {}).get("probes", []):
+        node = index["experiments"][probe["id"]] = graph.add_node(probe["edit"], "ContextExperiment")
+        graph.add_edge(node, observed(train[probe["base"]]), 1.0, dict(role="changes"))
+        for key, answer in probe["predictions"].items():
+            graph.add_edge(index["candidates"][key], node, 1.0, dict(role="predicts", output=answer))
+        for i in report.get("holdout", {}).get("experiments", {}).get(probe["id"], []):
+            graph.add_edge(node, observed(test[i]), 1.0, dict(role="observed_at", output=test[i]["output"]))
+    if modes := report.get("observed_modes") or fit.get("latent"):
+        for i in range(1, modes["minimum"] + 1):
+            node = index["modes"][str(i)] = graph.add_node(f"Possible mode {i}", "StartupMode")
+            graph.add_edge(study, node, 1.0, dict(role="needs_mode"))
+        witnesses = set(modes["witness_runs"])
+        for run, label in modes["assignments"].items():
+            graph.add_edge(index["modes"][str(label)], runs[run], 1.0,
+                           dict(role="assigned_to", witness=run in witnesses))
     graph.save()
     return index

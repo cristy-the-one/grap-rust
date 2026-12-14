@@ -79,6 +79,12 @@ keeps the original hypotheses visible and marks the overall result
 `conflict`. A new input that defeats every candidate without contradicting
 an earlier observation receives the separate status `refuted`.
 
+To study one response in detail, use the
+[hidden variable search](hidden-variables.md) with `--context`. On the
+same watcher recordings it finds that two earlier consecutive misses
+distinguish the notification. Adding the conflicting run forces at
+least two different startup modes under deterministic replay.
+
 ## Recording contract
 
 CSV and JSON Lines use exactly these fields. CSV needs a header. JSON Lines

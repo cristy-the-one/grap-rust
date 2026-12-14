@@ -7,11 +7,11 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-server"))
 
 from grap_mcp.evidence import decision_files, decision_review  # noqa: E402
+from grap_mcp.evidence.report_files import publish as _publish  # noqa: E402
 
 
 def _artifacts(report):
@@ -27,19 +27,6 @@ def _artifacts(report):
         yield "workloads.csv", workload_study.export(study)
         if "choice" in study:
             yield "robust-design.json", json.dumps(study["choice"]["settings"], indent=2, allow_nan=False) + "\n"
-
-
-def _publish(folder, dest):
-    # Newly created graph files can briefly block a directory rename on Windows.
-    for delay in (0.02, 0.05, 0.1, 0.2):
-        try:
-            folder.rename(dest)
-            return
-        except PermissionError as exc:
-            if getattr(exc, "winerror", None) not in (5, 32) or dest.exists():
-                raise
-            time.sleep(delay)
-    folder.rename(dest)
 
 
 def _write(report, dest, graph):

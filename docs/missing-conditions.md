@@ -10,6 +10,10 @@ experiment and test its predictions on fresh readings. A proposal
 remains a hypothesis. The original conflict stays visible. All readings
 in this guide are synthetic.
 
+When the inputs are timestamped recordings, try
+[discovering hidden variables](hidden-variables.md). Grap can reconstruct
+timing, event history and the latest sensor readings at each decision.
+
 ## Find the first distinguishing test
 
 Use Python 3.11 or newer at the repository root. Start with the

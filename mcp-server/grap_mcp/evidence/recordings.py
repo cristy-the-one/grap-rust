@@ -188,7 +188,7 @@ class CaptureFiles:
                 yield Path(path), raw, dict(meta, split=split)
 
 
-def read(training, holdout=(), can_map=None):
+def read(training, holdout=(), can_map=None, *, context=None):
     """File-local run IDs prevent accidental concatenation across captures."""
     files = CaptureFiles()
     sources, runs = [], []
@@ -229,4 +229,8 @@ def read(training, holdout=(), can_map=None):
                     for name, steps in groups.items())
     if profile and not used:
         raise ValueError("--can-map needs a .log or .candump recording")
-    return dict(sources=sources, can_map=profile, runs=runs)
+    data = dict(sources=sources, can_map=profile, runs=runs)
+    if context is not None:
+        raw, meta = files.load(context, "context")
+        data["context"] = dict(meta, config=json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique))
+    return data
