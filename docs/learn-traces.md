@@ -9,6 +9,11 @@ Run the [trace learner](../scripts/learn_traces.py) from the repository
 root with Python 3.11 or newer. The default workflow is offline and uses
 the standard library. Every example here uses synthetic observations.
 
+If you can request new runs from reset and name the exact events and
+delays to test, [active identification](active-identification.md) can
+start from these recording formats or from an empty log. It tests a
+behavioral claim for a declared maximum number of states.
+
 ## Make a prediction before looking at the next run
 
 ```powershell
