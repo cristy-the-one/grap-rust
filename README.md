@@ -6,10 +6,49 @@ Search for a passage, follow typed relationships in either direction and inspect
 the evidence behind each hit. The same Rust engine handles local and sharded
 graphs, including paths that cross shards.
 
+Start with the [Rust quick start](#quick-start) or [Python bindings](#python-bindings-pygrap)
+to embed the graph. For an engineering question, choose the evidence you have.
+
+| What you have | What you want to find out | Start here |
+| --- | --- | --- |
+| A graph or a failed case | Which paths explain a match? | [Trace search results](#trace-search-results) |
+| A requirement and execution logs | Which behavior did the tests actually check? | [Check execution evidence](#check-execution-evidence) |
+| A code change | Which tests would catch a regression? | [Assess test effectiveness](#assess-test-effectiveness) |
+| A partial specification | What rule or state is missing? | [Infer controller behavior](#infer-controller-behavior) |
+| Timed measurements | Which inputs, hidden conditions or tasks explain a response? | [Learn from recordings](#learn-from-recordings) |
+| A candidate design | Which changes meet the deadline under load? | [Compare schedules](#compare-schedules) |
+| Competing explanations | Which measurement would change the decision? | [Plan experiments](#plan-experiments) |
+
+## Trace search results
+
 **Try a traceability question** with `cargo run --example traceability`.
 Which tests verify a 300 ms heartbeat requirement? The example finds the
 299 ms and 300 ms cases and excludes a note that merely mentions the requirement.
 It uses synthetic data and runs without a model or a service.
+
+The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
+including ranking changes and the limits of sharded text scoring.
+
+**Follow a failed case** through [Crab Cage runs](docs/crab-cage-memory.md).
+Search by expected or actual output, find other attempts that failed the
+same case and export recurring counterexamples from the journal.
+
+## Check execution evidence
+
+**Inspect test results** with the [evidence guide](docs/evidence.md).
+Trace one requirement through test definitions to CI results, compare cached
+and executed runs, or inspect a signal across separate AUTOSAR configurations.
+
+**Draft checks from requirements** with
+`python scripts/trace_evidence.py examples/requirements.txt --discover --requirement BUS-01`.
+The [discovery guide](docs/evidence.md#discover-candidate-checks) shows how to
+review guard combinations, probe numeric limits and compare inputs with test runs.
+The plain text example needs only Python 3.11 or newer.
+
+**Find disagreements** with the [contradiction review](docs/evidence.md#look-for-contradictions).
+Compare a requirement's numeric rule with a Rust setter, a pytest assertion
+and any recorded outcome at the same input. Inspect the specific values and
+source lines behind each finding.
 
 **Replay the heartbeat tests** with
 `python scripts/trace_evidence.py examples/heartbeat-events.json --temporal --profile examples/heartbeat-rules.json`.
@@ -26,6 +65,8 @@ capture plan and a pytest collector for supported timing and concurrency tests.
 **Follow a task across workers** with the [causal replay guide](docs/causal.md).
 The three-thread example shows how two channel transfers establish a wrong-engine
 dispatch. Leave out one transfer and Grap identifies the missing evidence.
+
+## Assess test effectiveness
 
 **Generate a failing test** with the [guided search walkthrough](docs/guided-search.md).
 The watchdog passes its smoke test. Grap tries new heartbeat histories, finds
@@ -58,6 +99,12 @@ Grap derives expected scores from fractions and checks how results change
 when the inputs are rearranged. The first run exposed a real search error.
 Three tied candidates could return the wrong winner on a one-result page.
 The same workflow checks integer limits on a Rust library with an empty test list.
+
+Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
+in Grap. A four-event replay showed how a graph containing `beta` could
+return a hit for `alpha` instead.
+
+## Infer controller behavior
 
 **Reduce a stateful failure to a replayable test** with the
 [state machine guide](docs/state-machines.md). Start with a timer that warns
@@ -134,6 +181,8 @@ both return zero. One more miss reveals how much history matters.
 Grap learns a five-state link watcher, checks ten pairs of histories
 that force those states apart and asks two questions about recovery.
 
+## Learn from recordings
+
 **Learn from recordings without a specification** with the
 [trace learning guide](docs/learn-traces.md). Eleven runs leave three
 possible recovery thresholds. Grap proposes two experiments before it
@@ -179,6 +228,8 @@ sample behind each result and shows where a 124.999 ms delay accumulates.
 stale reads, FIFO overflow and periodic message loss. Two policies agree
 forever after 45 ms. One reading at 6 ms after reset separates them.
 
+## Compare schedules
+
 **Test a redesign against the same input** with the
 [counterfactual timing guide](docs/what-if.md). Halving a task period
 saves 100 ms on one recorded step and only 10 ms in the worst case.
@@ -195,12 +246,7 @@ Grap traces the interruption and compares seven design changes.
 Fifteen meet the 125 ms target under load. The review shows what each
 edit fixes and how much CPU time a faster response would cost.
 
-Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
-in Grap. A four-event replay showed how a graph containing `beta` could
-return a hit for `alpha` instead.
-
-The [retrieval guide](docs/retrieval.md) covers Rust, Python, the CLI and MCP,
-including ranking changes and the limits of sharded text scoring.
+## Plan experiments
 
 **Check whether an answer changes for the right reason** with the
 [decision review](docs/decision-checks.md). Compare one input at a time,
@@ -220,21 +266,6 @@ would have to be wrong to reverse a prediction. In the scheduling example,
 small rule changes and chooses a test to distinguish them. Follow a
 parcel through two rounds of experiments, including one that rules
 out every initial explanation.
-
-**Check execution evidence** with the [evidence guide](docs/evidence.md).
-Trace one requirement through test definitions to CI results, compare cached
-and executed runs, or inspect a signal across separate AUTOSAR configurations.
-
-**Draft checks from requirements** with
-`python scripts/trace_evidence.py examples/requirements.txt --discover --requirement BUS-01`.
-The [discovery guide](docs/evidence.md#discover-candidate-checks) shows how to
-review guard combinations, probe numeric limits and compare inputs with test runs.
-The plain text example needs only Python 3.11 or newer.
-
-**Find disagreements** with the [contradiction review](docs/evidence.md#look-for-contradictions).
-Compare a requirement's numeric rule with a Rust setter, a pytest assertion
-and any recorded outcome at the same input. Inspect the specific values and
-source lines behind each finding.
 
 ## Architecture and project history
 
