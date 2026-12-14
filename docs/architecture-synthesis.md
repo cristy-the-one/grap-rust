@@ -19,6 +19,11 @@ If graphics must stay fixed, D167 and D201 give concrete alternatives.
 Check that moving a release, changing a priority or using another core
 is acceptable for the rest of the system.
 
+The tie breaks when rendering and graphics take longer. The
+[workload comparison](uncertainty.md#compare-workloads) checks all 288
+designs under three profiles, explains where D166 and D167 fail, and
+exports D201 for replay under each profile.
+
 ## Run and replay
 
 From the repository root, use Python 3.11 or newer with the project's

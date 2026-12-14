@@ -3,10 +3,12 @@
 from . import chain_design
 
 
-def _selected(study):
-    if not isinstance(study, dict) or study.get("state") != "complete" or not isinstance(study.get("choice"), dict):
+def _selected(study, *, allow_empty=False):
+    empty = allow_empty and isinstance(study, dict) and study.get("state") == "infeasible"
+    if not empty and (not isinstance(study, dict) or study.get("state") != "complete"
+                      or not isinstance(study.get("choice"), dict)):
         raise ValueError("use a complete architecture search with a selected design")
-    selected = study["choice"].get("id")
+    selected = 1 if empty else study["choice"].get("id")
     axes, rows = study.get("axes"), study.get("designs")
     if (not isinstance(rows, list) or not 1 <= len(rows) <= chain_design.MAX_DESIGNS
             or study.get("count") != len(rows) or type(selected) is not int or not 1 <= selected <= len(rows)
@@ -19,6 +21,10 @@ def _selected(study):
                 or row.get("state") not in ("feasible", "deadline", "job", "regression", "phase", "priority", "load")
                 or not isinstance(row.get("detail", ""), str)):
             raise ValueError(f"invalid design D{i}")
+    if empty:
+        if "choice" in study or any(r["state"] == "feasible" for r in rows):
+            raise ValueError("inconsistent infeasible report")
+        return None
     chosen = rows[selected - 1]
     if chosen["state"] != "feasible":
         raise ValueError("expected a feasible selection")

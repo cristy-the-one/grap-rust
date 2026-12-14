@@ -1,0 +1,20 @@
+{
+  "question": "Does switching queues change the 100 ms deadline result?",
+  "uncertainty": {
+    "outcomes": ["on time", "late"],
+    "upper_bounds": [100000],
+    "max_faults": 1
+  },
+  "cases": {
+    "primary": {"inputs": {"queue": "primary", "environment": "line"}, "cost": 8},
+    "secondary": {"inputs": {"queue": "secondary", "environment": "line"}, "cost": 8},
+    "preview": {"inputs": {"queue": "secondary", "environment": "bench"}, "cost": 1}
+  },
+  "checks": [
+    {"base": "primary", "edit": "secondary", "expect": "change"}
+  ],
+  "models": {
+    "isolated": {"primary": "late", "secondary": "on time", "preview": "on time"},
+    "shared": {"primary": "late", "secondary": "late", "preview": "late"}
+  }
+}

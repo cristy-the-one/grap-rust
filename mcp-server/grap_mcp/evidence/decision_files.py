@@ -14,6 +14,9 @@ _FIELDS = ("case", "input_sha256", "answer", "source")
 def _digest(spec, key, scope=None):
     # Bind a reading to its inputs. Changing a hypothesis should not discard a measurement.
     data = [spec["question"], key, spec["cases"][key]["inputs"]]
+    if "uncertainty" in spec:
+        settings = spec["uncertainty"]
+        data.extend([settings["outcomes"], settings.get("upper_bounds")])
     if scope:
         data.append(scope)
     return sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
@@ -23,39 +26,63 @@ def worksheet(report):
     spec = report["spec"]
     stream = StringIO()
     writer = csv.writer(stream, lineterminator="\n")
-    writer.writerow(_FIELDS)
+    uncertain = "uncertainty" in spec
+    writer.writerow((*_FIELDS, "possible") if uncertain else _FIELDS)
     for name in spec["cases"]:
-        writer.writerow((name, _digest(spec, name, report.get("scope")), "", ""))
+        row = name, _digest(spec, name, report.get("scope")), "", ""
+        writer.writerow((*row, "") if uncertain else row)
     return stream.getvalue()
 
 
 def _observations(raw, spec, scope):
     reader = csv.reader(StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
-    if next(reader, None) != list(_FIELDS):
-        raise ValueError(f'expected CSV header {",".join(_FIELDS)}')
+    fields = (*_FIELDS, "possible") if "uncertainty" in spec else _FIELDS
+    if next(reader, None) != list(fields):
+        raise ValueError(f'expected CSV header {",".join(fields)}')
     for row in reader:
-        if len(row) != len(_FIELDS):
-            raise ValueError(f"line {reader.line_num} needs four fields")
-        key, digest, answer, source = row
+        if len(row) != len(fields):
+            raise ValueError(f"line {reader.line_num} needs {len(fields)} fields")
+        key, digest, answer, source = row[:4]
         if key not in spec["cases"] or digest != _digest(spec, key, scope):
             raise ValueError(f"line {reader.line_num} does not match the question and inputs for {key}")
+        if len(row) == 5 and row[4]:
+            if answer:
+                raise ValueError(f"line {reader.line_num} cannot have both answer and possible")
+            answer = json.loads(row[4], object_pairs_hook=recordings._unique)
+            if not isinstance(answer, (list, dict)) or not answer:
+                raise ValueError(f"line {reader.line_num} needs a nonempty answer list or interval")
         if answer or source:
             yield dict(case=key, answer=answer or None, source=source), reader.line_num
 
 
-def read(path, files=(), *, designs=False):
+def read(path, files=(), *, designs=False, scenarios=()):
     if len(files) > 64:
         raise ValueError("use at most 64 observation files")
     reader = recordings.CaptureFiles()
     raw, meta = reader.load(path, "question")
     spec = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=recordings._unique)
     scope = None
-    if designs:
+    sources = [meta]
+    if scenarios:
+        from . import workload_study
+        if not designs or len(scenarios) > 15:
+            raise ValueError("use --designs with up to 15 additional scenarios")
+        reports = {"nominal": spec}
+        for name, file in scenarios:
+            decision_cases._name(name)
+            if name in reports:
+                raise ValueError("duplicate scenario name")
+            raw, source = reader.load(file, f"scenario.{name}")
+            reports[name] = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=recordings._unique)
+            sources.append(source)
+        spec, neighborhood, workloads = workload_study.combine(reports)
+        scope = sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
+    elif designs:
         from . import decision_designs
         spec, neighborhood = decision_designs.question(spec)
         scope = meta["sha256"]
     decision_cases.validate(spec, [])
-    sources, evidence, locations = [meta], [], []
+    evidence, locations = [], []
     for i, file in enumerate(files, 1):
         raw, meta = reader.load(file, f"R{i}")
         sources.append(meta)
@@ -67,6 +94,10 @@ def read(path, files=(), *, designs=False):
     report = decisions.analyze(spec, evidence)
     if designs:
         report.update(scope=scope, neighborhood=neighborhood)
+    if scenarios:
+        report["workloads"] = workloads
+        if workloads["state"] == "infeasible" and report["state"] == "resolved":
+            report["state"] = "infeasible"
     for row, origin in zip(report["observations"], locations, strict=True):
         row.update(origin)
     return dict(report, spec=spec, sources=sources)

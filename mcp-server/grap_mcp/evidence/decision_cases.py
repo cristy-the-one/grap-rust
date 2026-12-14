@@ -95,17 +95,63 @@ def _pairs(spec, cases):
         yield dict(pair, field=different[0], before=a[different[0]], after=b[different[0]])
 
 
+def _uncertainty(settings):
+    if not isinstance(settings, dict) or set(settings) - {"outcomes", "max_faults", "upper_bounds"}:
+        raise ValueError("uncertainty needs outcomes and optional max_faults and upper_bounds")
+    labels = settings.get("outcomes")
+    if not isinstance(labels, list) or not 2 <= len(labels) <= 16:
+        raise ValueError("supply 2 to 16 possible outcomes")
+    for label in labels:
+        _text(label, "outcome")
+    if len(set(labels)) != len(labels):
+        raise ValueError("duplicate outcome")
+    faults = settings.get("max_faults", 0)
+    if type(faults) is not int or not 0 <= faults <= 3:
+        raise ValueError("max_faults must be an integer from 0 to 3")
+    if "upper_bounds" in settings:
+        bounds = settings["upper_bounds"]
+        if (not isinstance(bounds, list) or len(bounds) != len(labels) - 1
+                or any(type(v) is not int for v in bounds) or bounds != sorted(set(bounds))):
+            raise ValueError("upper_bounds needs one fewer increasing integer than outcomes")
+    return labels
+
+
+def _answer(value, settings, *, measured=False):
+    if value is None:
+        return
+    if measured and isinstance(value, dict):
+        if ("upper_bounds" not in settings or set(value) != {"low", "high"}
+                or any(type(v) is not int for v in value.values()) or value["low"] > value["high"]):
+            raise ValueError("an interval needs ordered integer low and high and configured upper_bounds")
+        return
+    labels = value if isinstance(value, list) else [value]
+    if (not labels or any(label not in settings["outcomes"] for label in labels)
+            or len(set(labels)) != len(labels)):
+        raise ValueError("use distinct declared outcomes for each answer")
+
+
 def validate(spec, evidence):
-    if not isinstance(spec, dict) or set(spec) - {"question", "cases", "models", "checks"}:
+    if not isinstance(spec, dict) or set(spec) - {"question", "cases", "models", "checks", "uncertainty"}:
         raise ValueError("invalid decision specification")
     _text(spec.get("question"), "question", 1024)
     cases = spec.get("cases")
     _inputs(cases)
+    uncertain = "uncertainty" in spec
+    if uncertain:
+        labels = _uncertainty(spec["uncertainty"])
+        if any("expected" in row and row["expected"] not in labels for row in cases.values()):
+            raise ValueError("expected answers must be declared outcomes")
     models = spec.get("models", {})
     if not isinstance(models, dict) or len(models) > 64:
         raise ValueError("provide up to 64 named models")
     for name, answers in models.items():
         _name(name)
+        if uncertain:
+            if not isinstance(answers, dict) or answers.keys() - cases.keys():
+                raise ValueError(f"{name} must predict only declared cases")
+            for value in answers.values():
+                _answer(value, spec["uncertainty"])
+            continue
         if not isinstance(answers, dict) or answers.keys() != cases.keys():
             raise ValueError(f"{name} needs predictions for every case")
         for value in answers.values():
@@ -119,7 +165,9 @@ def validate(spec, evidence):
         if row["case"] not in cases:
             raise ValueError(f'unknown case {row["case"]}')
         _text(row["source"], "source", 1024)
-        if row["answer"] is not None:
+        if uncertain:
+            _answer(row["answer"], spec["uncertainty"], measured=True)
+        elif row["answer"] is not None:
             _text(row["answer"], "observed answer")
     pairs = list(_pairs(spec, cases))
     if not pairs:

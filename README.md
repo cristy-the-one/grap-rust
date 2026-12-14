@@ -202,6 +202,12 @@ measurements that settle a disagreement. Try a release policy, a parcel
 sorter or an existing schedule. The [paired experiment](docs/geometric-reasoner-review.md#what-the-method-caught-in-grap)
 also exposes a missing retrieval filter even when all original queries pass.
 
+**Find out how much evidence a conclusion needs** with the
+[uncertainty guide](docs/uncertainty.md). Allow for imprecise measurements
+and faulty sources, find the cheapest next test and see which readings
+would have to be wrong to reverse a prediction. In the scheduling example,
+8 of 288 designs meet the limits under all three workloads.
+
 **Check execution evidence** with the [evidence guide](docs/evidence.md).
 Trace one requirement through test definitions to CI results, compare cached
 and executed runs, or inspect a signal across separate AUTOSAR configurations.

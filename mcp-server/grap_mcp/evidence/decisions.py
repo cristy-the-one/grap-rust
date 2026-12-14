@@ -95,6 +95,11 @@ def analyze(spec, evidence=(), *, budget=decision_plan.MAX_WORK):
     """Deduce changes only when all alternatives agree on the relationship."""
     evidence = list(evidence)
     pairs = decision_cases.validate(spec, evidence)
+    if "uncertainty" in spec:
+        from . import decision_uncertainty
+        result = decision_uncertainty.assess(spec, pairs, evidence, budget)
+        result["interactions"] = list(_interactions(spec["cases"], result["checks"]))
+        return result
     answers_by_case = {}
     for row in evidence:
         if row["answer"] is not None:

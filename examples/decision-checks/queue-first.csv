@@ -1,0 +1,5 @@
+case,input_sha256,answer,source,possible
+primary,f87fb56f657a7b4707592d62e939f9fb118cf80239c8a396b406f69e93a1f253,late,Line P1,
+primary,f87fb56f657a7b4707592d62e939f9fb118cf80239c8a396b406f69e93a1f253,late,Line P2,
+secondary,d229252f0b133bf8373dfd1c70e95a2bda506030e4ba8951dd0fb4e828bf05d3,,Coarse timer,"{""low"":99990,""high"":100010}"
+preview,9c54605148d96ba4b60b2b513c42aa942fc13b7f610a1470bbb9d831cf3b53df,on time,Bench B1,

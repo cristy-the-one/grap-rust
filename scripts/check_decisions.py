@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-server"))
 
@@ -17,6 +18,24 @@ def _artifacts(report):
     yield "report.json", json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     yield "review.html", decision_review.render(report)
     yield "record.csv", decision_files.worksheet(report)
+    if study := report.get("workloads"):
+        from grap_mcp.evidence import workload_study
+        yield "workloads.csv", workload_study.export(study)
+        if "choice" in study:
+            yield "robust-design.json", json.dumps(study["choice"]["settings"], indent=2, allow_nan=False) + "\n"
+
+
+def _publish(folder, dest):
+    # Newly created graph files can briefly block a directory rename on Windows.
+    for delay in (0.02, 0.05, 0.1, 0.2):
+        try:
+            folder.rename(dest)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or dest.exists():
+                raise
+            time.sleep(delay)
+    folder.rename(dest)
 
 
 def _write(report, dest, graph):
@@ -36,13 +55,15 @@ def _write(report, dest, graph):
             from grap_mcp.evidence import decision_graph
             index = decision_graph.record(pygrap.IndexedKnowledgeGraph(str(folder / "graph")), report)
             (folder / "graph-index.json").write_bytes((json.dumps(index, indent=2) + "\n").encode())
-        folder.rename(dest)
+        _publish(folder, dest)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("question", type=Path, help="decision cases, optional hypotheses and expectations")
     parser.add_argument("--designs", action="store_true", help="use a completed architecture search report as input")
+    parser.add_argument("--scenario", action="append", nargs=2, metavar=("NAME", "REPORT"), default=[],
+                        help="require feasibility under another reported workload with --designs, repeatable")
     parser.add_argument("--graph", action="store_true", help="also save the evidence graph with --out")
     parser.add_argument("--observations", type=Path, action="append", default=[], help="filled CSV, repeatable")
     output = parser.add_mutually_exclusive_group(required=True)
@@ -52,13 +73,18 @@ def main(argv=None):
     if args.graph and not args.out:
         parser.error("--graph needs --out")
     try:
-        report = decision_files.read(args.question, args.observations, designs=args.designs)
+        report = decision_files.read(args.question, args.observations, designs=args.designs, scenarios=args.scenario)
         if args.out:
             _write(report, args.out, args.graph)
         else:
+            optional = {"workloads.csv", "robust-design.json"}
             for name, value in _artifacts(report):
+                optional.discard(name)
                 if (args.check / name).read_bytes() != value.encode():
                     raise ValueError(f"{name} differs from the recomputed result")
+            for name in sorted(optional):
+                if (args.check / name).exists():
+                    raise ValueError(f"unexpected {name}")
             print("Reproduced the decision report and worksheet.")
         print(decision_review.summary(report))
         print("Review ", (args.out or args.check) / "review.html")

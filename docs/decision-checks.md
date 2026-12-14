@@ -9,6 +9,10 @@ diagnostic cost.** The deciding observation can be a cheap preview of a
 different build. The report keeps that inference separate from testing
 the actual release. All examples here are synthetic.
 
+The examples below use exact labels. For intervals, incomplete predictions,
+repeated measurements from fallible sources or several workload profiles,
+see [reasoning under uncertainty](uncertainty.md).
+
 ## Try a decision with several explanations
 
 Run from the root with Python 3.11 or newer. The decision engine and
@@ -136,6 +140,10 @@ or [sorter](../examples/decision-checks/sorter.json). All files use UTF-8.
   each model** before checking agreement across models. A model predicting
   A → B and another predicting B → A agree that the answer changes.
   Models never vote, and expected answers never filter the candidates.
+- Optional [`uncertainty`](uncertainty.md#describe-the-uncertainty) declares
+  the possible outcomes. This allows partial predictions and adds a
+  `possible` column to the worksheet. The following rules for exact
+  readings and conflicts apply when this option is absent.
 
 ### Collect evidence
 
