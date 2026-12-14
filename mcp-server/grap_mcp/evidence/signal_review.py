@@ -249,6 +249,11 @@ def _page(report):
     yield from _trials(report)
     yield from _timelines(data)
     yield from _explain(report)
+    yield from _sources(data)
+
+
+def _sources(data):
+    config = data["config"]
     yield '<h2>Signals and sources</h2><section>'
     for name, spec in config["signals"].items():
         operator = {"eq": "=", "ge": "≥", "le": "≤"}[spec["op"]]

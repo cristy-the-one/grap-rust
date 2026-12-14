@@ -80,8 +80,10 @@ A tested rule can agree because the signals share another cause. The
 analysis does not establish physical causation. The interval describes
 a relationship between measured signals and can include scheduling and
 transport delay. An unmeasured input, a latched mode, hysteresis, variable
-latency or two different path delays can invalidate the model. For
-explicit input and output pairs with controller memory, see
+latency or two different path delays can invalidate the model.
+With a known task schedule, use the same DBC reader to
+[test for controller memory](signal-memory.md) on independent signal
+samples. For explicit input and output pairs with controller memory, see
 [learning from recordings](learn-traces.md).
 
 ## Use your own data

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Learn controllers or compare delayed DBC signal rules on separate recordings."""
+"""Learn controllers or compare delayed and stateful DBC signal rules on separate recordings."""
 
 import argparse
 import csv
@@ -14,8 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-server"))
 from grap_mcp.evidence import recordings, state_rust, trace_learning, trace_review  # noqa: E402
 
 
-def _signals(report):
-    return report["format"] == "grap-signal-delays-v1"
+def _signal_review(report):
+    if report["format"] == "grap-signal-delays-v1":
+        from grap_mcp.evidence import signal_review
+        return signal_review
+    if report["format"] == "grap-signal-memory-v1":
+        from grap_mcp.evidence import memory_review
+        return memory_review
 
 
 def _experiments(data, *, blind=False):
@@ -41,12 +46,14 @@ def _json(data):
 
 def _artifacts(report):
     yield "report.json", _json(report)
-    if _signals(report):
-        from grap_mcp.evidence import signal_review
-        yield "review.html", signal_review.render(report)
-        if report["experiments"]:
-            yield "experiments.csv", signal_review.experiments_csv(report)
-            yield "record.csv", signal_review.experiments_csv(report, blind=True)
+    if review := _signal_review(report):
+        yield "review.html", review.render(report)
+        if report["fit"].get("rust_checks"):
+            from grap_mcp.evidence import signal_memory
+            yield "controllers.rs", signal_memory.rust(report)
+        if report.get("experiments") or report.get("search", {}).get("steps"):
+            yield "experiments.csv", review.experiments_csv(report)
+            yield "record.csv", review.experiments_csv(report, blind=True)
         return
     yield "review.html", trace_review.render(report)
     fit = report["fit"]
@@ -74,7 +81,8 @@ def _write(report, dest, graph):
         for name, value in _artifacts(report):
             (folder / name).write_bytes(value.encode())
         if graph:
-            record = trace_graph.record_signals if _signals(report) else trace_graph.record
+            record = {"grap-signal-memory-v1": trace_graph.record_memory,
+                      "grap-signal-delays-v1": trace_graph.record_signals}.get(report["format"], trace_graph.record)
             index = record(pygrap.IndexedKnowledgeGraph(str(folder / "graph")), report)
             (folder / "graph-index.json").write_bytes(_json(index).encode())
         folder.rename(dest)
@@ -94,9 +102,8 @@ def _check(report, dest):
 
 
 def _summary(report, dest):
-    if _signals(report):
-        from grap_mcp.evidence import signal_review
-        print(signal_review.summary(report))
+    if review := _signal_review(report):
+        print(review.summary(report))
         print(f'Review  {dest / "review.html"}')
         return
     print(trace_review.title(report))
@@ -131,7 +138,7 @@ def main(argv=None):
     parser.add_argument("--holdout", action="append", type=Path, default=[], help="test-only file, repeatable")
     parser.add_argument("--can-map", type=Path, help="reset and sample frame definitions for candump")
     parser.add_argument("--dbc", type=Path, help="CAN database for asynchronous signal comparisons")
-    parser.add_argument("--signals", type=Path, help="input predicates, response and delay window for --dbc")
+    parser.add_argument("--signals", type=Path, help="input predicates, response and delay_us or memory for --dbc")
     parser.add_argument("--limit", type=int, help="maximum shortlisted controllers (1-8, default 8)")
     parser.add_argument("--depth", type=int, help="maximum events in a proposed experiment (1-8, default 5)")
     output = parser.add_mutually_exclusive_group(required=True)
@@ -147,9 +154,10 @@ def main(argv=None):
         parser.error("--can-map, --depth and --limit apply only to paired recordings")
     try:
         if args.dbc:
-            from grap_mcp.evidence import signal_capture, signal_delays
+            from grap_mcp.evidence import signal_capture, signal_delays, signal_memory
             data = signal_capture.read(args.training, args.holdout, args.dbc, args.signals)
-            report = signal_delays.analyze(data)
+            analysis = signal_memory if "memory" in data["config"] else signal_delays
+            report = analysis.analyze(data)
         else:
             data = recordings.read(args.training, args.holdout, args.can_map)
             report = trace_learning.learn(data, limit=8 if args.limit is None else args.limit,

@@ -113,8 +113,11 @@ bytes, incomplete samples, missing resets and backward timestamps on
 the selected frames. For signals on separate IDs, use
 [asynchronous signal analysis](signal-delays.md) with a DBC and
 predicate profile. That mode compares delayed signal levels without
-assigning responses to individual requests. For the controller learner,
-provide explicit input and output pairs.
+assigning responses to individual requests. If the task period and
+phase are known, [sampled controller inference](signal-memory.md)
+can also compare timers, cancellation, latches and hysteresis on
+separate IDs. The general controller learner above uses explicit
+input and output pairs.
 
 ## Reproduce and inspect the evidence
 

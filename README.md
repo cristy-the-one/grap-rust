@@ -148,6 +148,13 @@ night mode. Grap proposes two experiments, checks the held-out frames
 and shows which samples constrain the delay. A missing frame can leave
 an explanation unresolved.
 
+**Find out what a controller remembers** from
+[asynchronous CAN recordings](docs/signal-memory.md). A display activates
+after 500 ms in low light. Interrupt the darkness for one cycle and
+observe whether the count restarts. Grap searches for a shortest input
+sequence, highlights which readings matter and traces the remaining
+release thresholds back to measured brightness values.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

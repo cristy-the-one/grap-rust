@@ -1,5 +1,6 @@
 """Decode selected DBC signal samples without pairing frames or resampling the bus."""
 
+from bisect import bisect_left
 from decimal import Decimal
 import json
 from operator import eq, ge, le
@@ -10,6 +11,14 @@ from .state_product import MAX_US
 
 _COMPARE = {"eq": eq, "ge": ge, "le": le}
 RESPONSE = "response"
+
+
+def bracket(rows, when):
+    """Return one exact measurement or the two adjacent samples, never extrapolate."""
+    pos = bisect_left(rows, when, key=lambda r: r["us"])
+    if pos < len(rows) and rows[pos]["us"] == when:
+        return [rows[pos]]
+    return rows[pos - 1:pos + 1] if 0 < pos < len(rows) else []
 
 
 def _signal(database, rule, name):
@@ -45,17 +54,18 @@ def _signal(database, rule, name):
 
 def _profile(raw, database):
     data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=recordings._unique, parse_float=Decimal)
-    required = {"channel", "delay_us", "inputs", "output"}
-    if not isinstance(data, dict) or set(data) - {"reset_id"} != required:
-        raise ValueError("expected channel, delay_us, inputs, output and optional reset_id")
+    required = {"channel", "inputs", "output"}
+    if not isinstance(data, dict) or set(data) - {"reset_id"} not in (required | {"delay_us"}, required | {"memory"}):
+        raise ValueError("expected channel, inputs, output, either delay_us or memory and optional reset_id")
     if not isinstance(data["channel"], str) or not recordings._CHANNEL.fullmatch(data["channel"]):
         raise ValueError("invalid CAN channel")
     reset = recordings._identifier(data["reset_id"]) if "reset_id" in data else None
-    window = data["delay_us"]
-    if not isinstance(window, list) or len(window) != 2:
-        raise ValueError("expected delay_us as [minimum, maximum]")
-    low = recordings._integer(window[0], 0, MAX_US, "minimum delay")
-    recordings._integer(window[1], low, MAX_US, "maximum delay")
+    if "delay_us" in data:
+        window = data["delay_us"]
+        if not isinstance(window, list) or len(window) != 2:
+            raise ValueError("expected delay_us as [minimum, maximum]")
+        low = recordings._integer(window[0], 0, MAX_US, "minimum delay")
+        recordings._integer(window[1], low, MAX_US, "maximum delay")
     inputs = data["inputs"]
     if (not isinstance(inputs, dict) or not 1 <= len(inputs) <= 4 or RESPONSE in inputs
             or not all(recordings._EVENT.fullmatch(name) for name in inputs)):
@@ -67,6 +77,11 @@ def _profile(raw, database):
             raise ValueError("select distinct signals and a separate reset frame")
         specs[name] = spec
         messages.setdefault(spec["identifier"], (message, {}))[1][name] = spec
+    if "memory" in data:
+        from .signal_ticks import settings
+        memory = settings(data["memory"], sorted(inputs), specs, messages)
+        return dict(channel=data["channel"], memory=memory, reset_id=reset,
+                    inputs=sorted(inputs), signals=specs), messages
     return dict(channel=data["channel"], delay_us=window, reset_id=reset,
                 inputs=sorted(inputs), signals=specs), messages
 

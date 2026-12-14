@@ -179,29 +179,39 @@ $arms
             if reset {
                 device = Controller::default();
             }
-            assert_eq!(device.step(event, us), Some(observed));
+$assertion
         }
     }
 }""")
 
 
-def standalone(plans, training):
+def standalone(plans, training, *, sparse=False):
     """Render a library of hypotheses with one shared, training-only Rust replay."""
+    ty = "Option<i32>" if sparse else "i32"
+    assertion = "            assert_eq!(device.step(event, us), Some(observed));"
+    if sparse:
+        assertion = """            let actual = device.step(event, us).expect("known input");
+            if let Some(value) = observed {
+                assert_eq!(actual, value);
+            }"""
     lines = ["//! Inferred hypotheses. Predictions outside the recording need independent evidence.",
-             "", "#[cfg(test)]", "const TRAINING: &[(&str, u64, i32, bool)] = &["]
+             "", "#[cfg(test)]", f"const TRAINING: &[(&str, u64, {ty}, bool)] = &["]
     for run in training:
         for i, row in enumerate(run["steps"]):
             event = row["event"]
             if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", event):
                 raise ValueError("invalid event identifier")
-            lines.append(f'    ("{event}", {row["us"]}, {row["output"]}, {"true" if not i else "false"}),')
+            value = row["output"]
+            if sparse:
+                value = "None" if value is None else f"Some({value})"
+            lines.append(f'    ("{event}", {row["us"]}, {value}, {"true" if not i else "false"}),')
     lines.append("];")
     for plan in plans:
         arms = []
         for event in sorted(plan["actions"]):
             expr = _hidden_arm(plan, event, "now_us", save_clock=False).replace("\n", "\n                ")
             arms.append(f'                "{event}" => {expr}')
-        lines.append(_MODULE.substitute(rank=plan["rank"], arms="\n".join(arms)))
+        lines.append(_MODULE.substitute(rank=plan["rank"], arms="\n".join(arms), assertion=assertion))
     return "\n".join(lines) + "\n"
 
 

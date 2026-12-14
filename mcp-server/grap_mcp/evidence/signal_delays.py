@@ -6,7 +6,7 @@ from functools import lru_cache
 from itertools import combinations, product
 
 from . import adequacy_search
-from .signal_capture import RESPONSE
+from .signal_capture import RESPONSE, bracket
 
 
 # Bound comparisons independently of the size of the microsecond window.
@@ -104,14 +104,7 @@ def _sources(run, names, when, config):
     """Cite the exact sample or both endpoints bracketing the selected time."""
     refs = []
     for name in names:
-        rows = run["samples"][name]
-        pos = bisect_left(rows, when, key=lambda r: r["us"])
-        if pos < len(rows) and rows[pos]["us"] == when:
-            pair = [rows[pos]]
-        elif 0 < pos < len(rows):
-            pair = rows[pos - 1:pos + 1]
-        else:
-            pair = []
+        pair = bracket(run["samples"][name], when)
         known = (pair and pair[0]["level"] == pair[-1]["level"]
                  and pair[-1]["us"] - pair[0]["us"] <= config["signals"][name]["max_gap_us"])
         refs.append(dict(signal=name, level=pair[0]["level"] if known else None, lines=[r["line"] for r in pair]))

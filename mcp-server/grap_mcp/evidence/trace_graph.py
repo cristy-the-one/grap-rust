@@ -60,8 +60,7 @@ def record(graph, report):
     return index
 
 
-def record_signals(graph, report):
-    """Connect timing evidence to DBC definitions and capture rows, without a causal edge."""
+def _signal_nodes(graph, report):
     data, samples = report["recordings"], {}
     config = data["config"]
     index = dict(sources={}, signals={}, rules={}, experiments={})
@@ -84,6 +83,12 @@ def record_signals(graph, report):
                 graph.add_edge(sample, index["signals"][alias], 1.0,
                                dict(role="decoded_as", raw=str(row["raw"]), level=str(row["level"])))
 
+    return index, samples
+
+
+def record_signals(graph, report):
+    """Connect timing evidence to DBC definitions and capture rows, without a causal edge."""
+    index, samples = _signal_nodes(graph, report)
     for rule in report["rules"]:
         key = rule["id"]
         node = index["rules"][key] = graph.add_node(rule["expression"], "SignalHypothesis")
@@ -115,5 +120,84 @@ def record_signals(graph, report):
         for ref in report.get("holdout", {}).get("observations", {}).get(trial["id"], []):
             observed = samples[ref["run"], ref["line"], "response"]
             graph.add_edge(node, observed, 1.0, dict(role="observed_at", value=ref["observed"]))
+    graph.save()
+    return index
+
+
+def record_memory(graph, report):
+    """Keep predictions, sampled evidence and the full history leading to each decision separate."""
+    from .signal_memory import controller
+
+    index, samples = _signal_nodes(graph, report)
+    data = report["recordings"]
+    profile = graph.add_node(data["profile"]["sha256"], "SignalProfile")
+    ticks = {}
+    for run in report["schedules"]:
+        key = run["id"]
+        for i, tick in enumerate(run["ticks"], 1):
+            node = ticks[key, i] = graph.add_node(f"{key} / tick {i}", "ControllerTick")
+            graph.add_edge(node, profile, 1.0, dict(role="scheduled_by", us=str(tick["us"]),
+                                                    events=",".join(tick["events"])))
+            if i > 1:
+                graph.add_edge(node, ticks[key, i - 1], 1.0, dict(role="previous_tick"))
+            for name, lines in tick["inputs"].items():
+                for line in lines:
+                    graph.add_edge(node, samples[key, line, name], 1.0, dict(role="uses_sample"))
+            for row in tick["responses"]:
+                graph.add_edge(node, samples[key, row["line"], "response"], 1.0, dict(role="measured_at"))
+
+    for rule in report["rules"]:
+        key = rule["id"]
+        node = index["rules"][key] = graph.add_node(f'{key} / {rule["expression"]}', "ControllerHypothesis")
+        graph.add_edge(node, profile, 1.0, dict(role="assumes"))
+        clock = data["config"]["memory"]
+        for name in data["config"]["inputs"]:
+            if name == clock["trigger"] or rule["cancel"]:
+                graph.add_edge(node, index["signals"][name], 1.0, dict(role="uses_input"))
+        graph.add_edge(node, index["signals"]["response"], 1.0, dict(role="models_output"))
+        if key in report["fit"]["possible"] and report["search"]["state"] != "too_many":
+            plan = controller(rule, data["config"]["memory"])
+            digest = sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+            hidden.record(graph, node, digest, plan, [])
+        for stage in ("fit", "holdout"):
+            score = report.get(stage, {}).get("scores", {}).get(key)
+            if score is None:
+                continue
+            for row in [*score["examples"], *([score["failure"]] if "failure" in score else [])]:
+                role = "supported_by" if row["observed"] == row["predicted"] else "contradicted_by"
+                witness = graph.add_node(f'{key} / {row["run"]} / line {row["line"]}', "MemoryComparison")
+                graph.add_edge(node, witness, 1.0, dict(role=role, split=stage, predicted=row["predicted"],
+                                                        conditional=row.get("conditional", False)))
+                graph.add_edge(witness, ticks[row["run"], row["tick"]], 1.0, dict(role="at_tick"))
+                observed = samples[row["run"], row["line"], "response"]
+                graph.add_edge(witness, observed, 1.0, dict(role="observed_at", value=row["observed"]))
+
+    for stage in ("fit", "holdout"):
+        for i, bounds in enumerate(report.get(stage, {}).get("release_bounds", [])):
+            for kind in ("strict", "inclusive"):
+                ref = bounds[kind]
+                if not ref or "run" not in ref:
+                    continue
+                node = graph.add_node(f"{stage} / {i} / {kind}", "ReleaseBound")
+                for key in bounds["rules"]:
+                    graph.add_edge(index["rules"][key], node, 1.0,
+                                   dict(role="constrained_by", split=stage, value=ref["value"],
+                                        strict=kind == "strict", rising=bounds["rising"]))
+                graph.add_edge(node, ticks[ref["run"], ref["tick"]], 1.0, dict(role="at_tick"))
+                for side in ("before", "after"):
+                    response = samples[ref["run"], ref[side], "response"]
+                    graph.add_edge(node, response, 1.0, dict(role="observed_at", side=side))
+                for line in ref["lines"]:
+                    sample = samples[ref["run"], line, data["config"]["memory"]["trigger"]]
+                    graph.add_edge(node, sample, 1.0, dict(role="uses_sample"))
+
+    for i, step in enumerate(report["search"]["steps"]):
+        trial = index["experiments"][str(i + 1)] = graph.add_node(f'Tick {i + 1} / {step["event"]}', "SignalExperiment")
+        for key, value in step["predicted"].items():
+            graph.add_edge(index["rules"][key], trial, 1.0, dict(role="predicts", value=value, us=str(step["us"])))
+        if "holdout" in report:
+            for ref in report["holdout"]["observations"][i]:
+                observed = samples[ref["run"], ref["line"], "response"]
+                graph.add_edge(trial, observed, 1.0, dict(role="observed_at", value=ref["observed"]))
     graph.save()
     return index
