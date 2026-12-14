@@ -124,6 +124,10 @@ def record_signals(graph, report):
     return index
 
 
+def _chain_source(us):
+    return "reset" if us is None else str(us)
+
+
 def record_chain(graph, report):
     """Keep actual signal samples separate from the inferred task and timing paths."""
     data = report["recordings"]
@@ -144,8 +148,9 @@ def record_chain(graph, report):
                                                 phase_us=str(stage["phase_us"])))
             if previous:
                 a, b = previous["transfer_us"]
+                policy = {k: str(v) for k, v in previous.get("delivery", {}).items()}
                 graph.add_edge(stages[previous["name"]], task, 1.0,
-                               dict(role="delivers_to", low_us=str(a), high_us=str(b)))
+                               dict(role="delivers_to", low_us=str(a), high_us=str(b), **policy))
             if stage["observe"]:
                 graph.add_edge(task, index["signals"][stage["observe"]], 1.0, dict(role="visible_as"))
             previous = stage
@@ -160,7 +165,7 @@ def record_chain(graph, report):
                     run, line = ref["run"], ref["line"]
                     label = f"{key} / {run} / {line} / {ref['channel']}"
                     case = graph.add_node(label, "ChainComparison")
-                    graph.add_edge(node, case, 1.0, dict(role=kind, split=split, source_us=str(ref["source_us"])))
+                    graph.add_edge(node, case, 1.0, dict(role=kind, split=split, source_us=_chain_source(ref["source_us"])))
                     graph.add_edge(case, samples[run, line, ref["channel"]], 1.0, dict(role="observed_at"))
                     for n in ref["input_lines"]:
                         graph.add_edge(case, samples[run, n, config["input"]], 1.0, dict(role="uses_sample"))
@@ -179,6 +184,10 @@ def record_chain(graph, report):
                             attrs = dict(role="executes", us=str(hop["us"]))
                             if "wait_us" in hop:
                                 attrs.update(wait_low=str(hop["wait_us"][0]), wait_high=str(hop["wait_us"][1]))
+                            if "inbox" in hop:
+                                attrs.update({k: str(v) for k, v in hop["inbox"].items()})
+                            if "skipped" in hop:
+                                attrs.update(skipped=hop["skipped"], refresh_us=str(hop["refresh_us"]))
                             graph.add_edge(route, stages[hop["stage"]], 1.0, attrs)
 
     for i, group in enumerate(report["plan"].get("endpoint", []), 1):
@@ -187,13 +196,18 @@ def record_chain(graph, report):
         node = graph.add_node(f"Endpoint class {i}", "EndpointEquivalence")
         for key in group:
             graph.add_edge(index["rules"][key], node, 1.0, dict(role="same_endpoint"))
+    for i, group in enumerate(report["plan"].get("startup_only", []), 1):
+        node = graph.add_node(f"After startup {i}", "SteadyEndpointEquivalence")
+        for key in group["rules"]:
+            graph.add_edge(index["rules"][key], node, 1.0,
+                           dict(role="same_after_startup", from_us=str(group["same_from_us"])))
     for experiment in report["plan"]["experiments"]:
         for test in experiment["readings"]:
             test_id = test["id"]
             trial = index["experiments"][test_id] = graph.add_node(test_id, "SignalExperiment")
             for key, value in test["predicted"].items():
                 graph.add_edge(index["rules"][key], trial, 1.0, dict(role="predicts", value=value,
-                                                                     source_us=str(test["sources"][key])))
+                                                                     source_us=_chain_source(test["sources"][key])))
             for row in report.get("holdout", {}).get("observations", {}).get(test_id, []):
                 sample = samples[row["run"], row["line"], test["channel"]]
                 graph.add_edge(trial, sample, 1.0, dict(role="observed_at", value=row["observed"]))

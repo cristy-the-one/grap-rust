@@ -4,7 +4,7 @@ from bisect import bisect_left, bisect_right
 from itertools import combinations
 from math import lcm
 
-from . import adequacy_search, chain_timing
+from . import adequacy_search, chain_delivery, chain_timing
 from .signal_capture import RESPONSE
 from .state_product import MAX_US
 
@@ -22,16 +22,63 @@ def _partitions(signatures, rules):
     return list(groups.values())
 
 
+def _from_reset(paths, clocks, channel, cycle, budget):
+    """Compare actual startup, then one full period after every prefix repeats.
+
+    The output before the first live input is fixed low. It has a single
+    sentinel -1, irrespective of how far before reset its ancestry extends.
+    """
+    live = [chain_timing.propagate(path, 0)[-1] for path in paths]
+    steady = max(chain_delivery.steady_from(path) or first for path, first in zip(paths, live))
+    start, stop = min(live), steady + cycle
+    if stop - 1 > MAX_US:
+        return None
+    ticks = [(start + (phase - start) % p, p) for p, phase in clocks]
+    budget[0] -= len(paths) * sum((stop - first + p - 1) // p for first, p in ticks)
+    if budget[0] < 0:
+        return None
+    times = sorted({t for first, p in ticks for t in range(first, stop, p)})
+    times.append(stop)
+    return [(channel, [a, b - 1], [max(-1, chain_timing.ancestry(path, len(path) - 1, a)[0]) for path in paths])
+            for a, b in zip(times, times[1:])]
+
+
+def _startup_only(rows, rules, cycle):
+    """Find groups whose last possible endpoint disagreement occurs during startup."""
+    if not rows:
+        return []
+    cutoff = rows[-1][1][1] + 1 - cycle
+    signatures = [[] for _ in rules]
+    for _, window, sources in rows:
+        if window[0] >= cutoff:
+            for signature, source in zip(signatures, sources):
+                signature.append(source)
+    indices = {r["id"]: i for i, r in enumerate(rules)}
+    groups = []
+    for keys in _partitions(signatures, rules):
+        if len(keys) < 2:
+            continue
+        members = [indices[key] for key in keys]
+        for _, window, sources in reversed(rows):
+            if window[0] < cutoff and len({sources[i] for i in members}) > 1:
+                groups.append(dict(rules=keys, same_from_us=window[1] + 1, last_difference_us=window))
+                break
+    return groups
+
+
 def _windows(rules, channel, cycle, budget):
     indices = [len(r["stages"]) - 1 if channel == RESPONSE else
                next(i for i, stage in enumerate(r["stages"]) if stage["name"] == channel) for r in rules]
     # Identical prefixes cannot distinguish any pair. Outgoing transfer
     # starts after the observation and is irrelevant at this channel.
-    prefixes = {tuple((s["period_us"], s["phase_us"], s["transfer_us"][0] if j < i else 0)
-                      for j, s in enumerate(r["stages"][:i + 1])) for i, r in zip(indices, rules)}
-    if len(prefixes) == 1:
+    paths = [r["stages"][:i + 1] for i, r in zip(indices, rules)]
+    prefixes = {tuple((s["period_us"], s["phase_us"], s["transfer_us"][0], tuple(s.get("delivery", {}).items()))
+                      for s in path[:-1]) for path in paths}
+    clocks = {(path[-1]["period_us"], path[-1]["phase_us"]) for path in paths}
+    if len(prefixes) == len(clocks) == 1:
         return []
-    clocks = {(r["stages"][i]["period_us"], r["stages"][i]["phase_us"]) for i, r in zip(indices, rules)}
+    if any("delivery" in s for path in paths for s in path[:-1]):
+        return _from_reset(paths, clocks, channel, cycle, budget)
     budget[0] -= (1 + sum(cycle // p for p, _ in clocks)) * len(rules)
     if budget[0] < 0:
         return None
@@ -42,7 +89,7 @@ def _windows(rules, channel, cycle, budget):
         # On the infinite time line, source(t + cycle) = source(t) + cycle.
         # Negative source times select OFF after reset. Compare the untruncated
         # maps and shift each proposed observation until all paths are live.
-        times_read = [chain_timing.ancestry(r["stages"], i, low)[0] for i, r in zip(indices, rules)]
+        times_read = [chain_timing.ancestry(path, len(path) - 1, low)[0] for path in paths]
         shift = max(0, (-min(times_read) + cycle - 1) // cycle) * cycle
         if stop - 1 + shift > MAX_US:
             return None
@@ -142,7 +189,8 @@ def _controls(rules, experiments):
         for reading in trial["readings"]:
             if reading["channel"] == RESPONSE:
                 for key, bit in reading["predicted"].items():
-                    covered[key].add(bit)
+                    if reading["sources"][key] is not None:
+                        covered[key].add(bit)
     ready = max(chain_timing.propagate(r["stages"], 0)[-1] for r in rules)
     if ready > MAX_US:
         return []
@@ -154,7 +202,7 @@ def plan(rules, config):
     """Choose steps for proven differences, preferring already observable signals."""
     if len(rules) < 2:
         return dict(state="unneeded", experiments=[])
-    cycle = lcm(*(s["period_us"] for r in rules for s in r["stages"]))
+    cycle = lcm(*(chain_timing.cycle_us(r["stages"]) for r in rules))
     if cycle > MAX_US:
         return dict(state="limited", experiments=[])
     partitions, tiers, groups = _compare(rules, config["chain"]["taps"], cycle)
@@ -162,15 +210,22 @@ def plan(rules, config):
         return dict(state="limited", experiments=[])
     state = "complete" if "instrumented" in partitions else "limited"
     result = dict(state=state, cycle_us=cycle, **partitions, experiments=[])
+    if any("delivery" in stage for rule in rules for stage in rule["stages"]):
+        result["startup_only"] = _startup_only(tiers["endpoint"], rules, cycle)
     keys = [r["id"] for r in rules]
     indices = [keys.index(group[0]) for group in groups]
     choose = _minimum_readings if len(groups) <= 8 else _refine_readings
     result["selection"] = "minimum_per_tier" if len(groups) <= 8 else "refinement"
     selected = {}
     for tier, edge, channel, window, sources in choose(tiers, indices):
+        # If only a live sample at t=0 distinguishes a reset value, start
+        # high. Otherwise leave time to record a low sample at reset.
+        if edge[0] == 0 and edge[1] > 0:
+            edge[0] = 1
         selected.setdefault(tuple(edge), []).append(dict(
             channel=channel, mapped=tier != "instrumented", read_us=window,
-            sources=dict(zip(keys, sources)), predicted={k: int(t >= edge[1]) for k, t in zip(keys, sources)}))
+            sources={k: t if t >= 0 else None for k, t in zip(keys, sources)},
+            predicted={k: int(t >= edge[1]) for k, t in zip(keys, sources)}))
     for i, (edge, readings) in enumerate(sorted(selected.items()), 1):
         readings.sort(key=lambda r: r["read_us"])
         for j, reading in enumerate(readings, 1):
@@ -186,9 +241,9 @@ def plan(rules, config):
 
 def _step_prefix(samples, gap):
     """Bracket one rise from reset and find how long the high level stays confirmed."""
-    if not samples or samples[0]["us"] != 0 or samples[0]["level"] != 0:
+    if not samples or samples[0]["us"] != 0 or samples[0]["level"] is None:
         return None
-    edge = None
+    edge = [0, 0] if samples[0]["level"] else None
     previous = samples[0]
     for row in samples[1:]:
         if row["level"] is None or row["us"] - previous["us"] > gap:

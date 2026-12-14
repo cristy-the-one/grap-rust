@@ -99,6 +99,11 @@ timestamp the departure and arrival of the same message on a common
 clock. The inferred task times depend on the clock and data flow
 assumptions. They do not prove which software runs on a device.
 
+What if the network loses some writes? With the same recordings, a
+[second delivery model](signal-delivery.md#revisit-the-four-task-chain)
+also fits and raises the worst-case reaction time to 184.999 ms. A change
+at 145 ms distinguishes the models.
+
 ## Supply your own captures
 
 Use the [DBC recording contract](signal-delays.md#use-your-own-data) and
@@ -117,25 +122,28 @@ selected frame in each file sets the origin.
   the outgoing link. It defaults to `[0, 0]`. Each link uses one fixed
   delay across all writes and runs. An interior task with `optional`
   set to true can be bypassed. Bypassing removes that task and its
-  outgoing transfer. Its predecessor sends directly to the next task
-  with the predecessor's delay.
+  outgoing link. Its predecessor sends directly to the next task
+  with the predecessor's delay and delivery policy.
+- `delivery` describes which write the next task reads. Omit it to use
+  the latest delivered value. Supply one policy or a list to compare
+  [stale reads, FIFO overflow and periodic loss](signal-delivery.md).
 - A `tap` is a DBC predicate like `output` observing the task's published
   value before transfer. A tap can be absent from an individual run.
   Tapped stages are required. The last stage uses `output` and has no
   outgoing link or tap. An experiment marked `mapped=0` needs new
   instrumentation. Add a tap and repeat the analysis to use those readings.
 
-All tasks start at zero. At each tick a task copies the latest delivered
-predicate level. A simultaneous input, write or arrival is visible to
-the reader. Observations at that tick see the updated value. The model
-assumes synchronized clocks, stable periods and no missed invocations.
-It excludes queues, variable delays, processing that changes the predicate,
-clock drift and feedback. Use [sampled controllers](signal-memory.md)
+All tasks start at zero. Each task publishes the selected predicate
+level at every tick, including repeated values. A simultaneous input,
+write or arrival is visible to the reader. Observations at that tick see
+the updated value. The model assumes synchronized clocks, stable periods
+and no missed invocations. It excludes variable delays, processing that
+changes the predicate, clock drift and feedback. Use [sampled controllers](signal-memory.md)
 for memory or [clock inference](signal-clock.md) for a single uncertain schedule.
 
 ## Audit the result
 
-1. **Screen every reading.** Grap follows the most recent updates backward
+1. **Screen every reading.** Grap follows the selected updates backward
    to one input tick. Exact input measurements and equal adjacent levels
    within `max_gap_us` give independent evidence. Missing coverage leaves
    the level unknown. All readings using the same input tick in one run
@@ -152,9 +160,10 @@ for memory or [clock inference](signal-clock.md) for a single uncertain schedule
 3. **Check the timing bounds.** A delay changes which write a receiver
    sees only just after a difference between two ticks. These differences
    are spaced by the greatest common divisor of the two periods. Grap
-   groups whole ranges with identical behavior. Over one repeating cycle,
-   consecutive ticks of the slowest task partition all step onsets by
-   their input samples. Checking each interval's ends gives exact extrema.
+   groups whole ranges with identical behavior. Consecutive ticks of
+   the slowest task partition all step onsets by their input samples.
+   Grap checks the ends of those intervals over any queue filling period
+   and a full repeating cycle, including the loss schedule.
 4. **Check the experiments.** Grap compares the selected input times at
    the endpoint, then mapped taps, then stages present in every surviving
    route. Distinct times admit a separating step. For up to eight distinct
@@ -163,9 +172,11 @@ for memory or [clock inference](signal-clock.md) for a single uncertain schedule
    This does not minimize the number of reset runs.
 5. **Validate independently.** Credit for a planned reading requires a
    continuous input record from reset through that reading, with one rise
-   bracketed entirely inside the change window. All active observations
-   still test the routes. If the step readings alone miss an output level,
-   the worksheet includes optional constant-input controls. The low
+   bracketed entirely inside the change window. A run marked **Start high**
+   instead requires a high input from reset through the reading. All
+   active observations still test the routes. If the step readings alone
+   miss an output level, the worksheet includes optional constant-input
+   controls. The low
    readings at 227 ms in the example already provide that coverage.
 
 `report.json` contains decoded rows, digests, compared paths and constraints.

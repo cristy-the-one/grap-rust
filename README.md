@@ -167,6 +167,11 @@ readings fit a direct path and a path with a 20 ms processing task.
 Grap finds a relay measurement that separates them, traces the input
 sample behind each result and shows where a 124.999 ms delay accumulates.
 
+**Find out which message an ECU read** with the
+[delivery policy guide](docs/signal-delivery.md). Compare latest values,
+stale reads, FIFO overflow and periodic message loss. Two policies agree
+forever after 45 ms. One reading at 6 ms after reset separates them.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

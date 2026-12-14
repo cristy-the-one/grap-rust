@@ -1,9 +1,9 @@
-"""Periodic latest-value chains. Times on a handoff boundary see the new value."""
+"""Periodic task chains with exact clock, transport and inbox alternatives."""
 
 from itertools import product
 from math import gcd, lcm
 
-from . import recordings
+from . import chain_delivery, recordings
 from .state_product import MAX_US
 
 
@@ -33,8 +33,8 @@ def settings(data, inputs):
     taps, normalized = {}, []
     required = {"name", "period_us", "phase_us"}
     for i, stage in enumerate(stages):
-        if not isinstance(stage, dict) or set(stage) - {"tap", "optional", "transfer_us"} != required:
-            raise ValueError("each stage needs name, period_us, phase_us and optional transfer_us, optional or tap")
+        if not isinstance(stage, dict) or set(stage) - {"tap", "optional", "transfer_us", "delivery"} != required:
+            raise ValueError("each stage needs name, period_us, phase_us and optional transfer_us, delivery, optional or tap")
         name, optional = stage["name"], stage.get("optional", False)
         if not isinstance(name, str) or not recordings._EVENT.fullmatch(name) or name in names:
             raise ValueError("stage names must be distinct lowercase aliases separate from the input and response")
@@ -42,7 +42,7 @@ def settings(data, inputs):
         final = i == len(stages) - 1
         if type(optional) is not bool or optional and (i == 0 or final or "tap" in stage):
             raise ValueError("only untapped interior stages may be optional")
-        if final and ("transfer_us" in stage or "tap" in stage):
+        if final and {"transfer_us", "tap", "delivery"}.intersection(stage):
             raise ValueError("the final stage uses the response and has no outgoing transfer")
         periods = _choices(stage["period_us"], 1, MAX_US, "period_us")
         phases = _choices(stage["phase_us"], 0, periods[0] - 1, "phase_us")
@@ -55,6 +55,13 @@ def settings(data, inputs):
             taps[name] = stage["tap"]
         normalized.append(dict(name=name, period_us=periods, phase_us=phases, transfer_us=delay,
                                optional=optional, observe="response" if final else name if name in taps else None))
+        if "delivery" in stage:
+            normalized[-1]["delivery"] = chain_delivery.alternatives(stage["delivery"], MAX_CANDIDATES)
+    if any("delivery" in s for s in normalized):
+        # Account for every hop on mixed paths, even when bypassing the
+        # only task with a custom policy. Preserve older clock-only reports.
+        for stage in normalized[:-1]:
+            stage.setdefault("delivery", [dict(kind="latest")])
     return dict(stages=normalized, input=next(iter(inputs)), taps=list(taps)), taps
 
 
@@ -72,12 +79,17 @@ def _transfers(left, right):
 def candidates(config):
     choices, count = [], 1
     for stage in config["stages"]:
-        count *= len(stage["period_us"]) * len(stage["phase_us"]) + int(stage["optional"])
+        policies = stage.get("delivery", [None])
+        count *= len(stage["period_us"]) * len(stage["phase_us"]) * len(policies) + int(stage["optional"])
         if count > MAX_CANDIDATES:
-            raise ValueError(f"more than {MAX_CANDIDATES} task chains, narrow the clock choices")
+            raise ValueError(f"more than {MAX_CANDIDATES} task chains, narrow the clock choices or delivery options")
         variants = [None] if stage["optional"] else []
-        variants.extend(dict(name=stage["name"], period_us=p, phase_us=f, observe=stage["observe"],
-                             transfer_us=stage["transfer_us"]) for p, f in product(stage["period_us"], stage["phase_us"]))
+        for p, f, policy in product(stage["period_us"], stage["phase_us"], policies):
+            variant = dict(name=stage["name"], period_us=p, phase_us=f, observe=stage["observe"],
+                           transfer_us=stage["transfer_us"])
+            if policy:
+                variant["delivery"] = policy
+            variants.append(variant)
         choices.append(variants)
     result = []
     for path in product(*choices):
@@ -97,23 +109,21 @@ def candidates(config):
     return result
 
 
-def last_tick(stage, when):
-    """Use mathematical floor even before reset. Negative ancestry selects the reset value."""
-    phase, period = stage["phase_us"], stage["period_us"]
-    return phase + (when - phase) // period * period
+def cycle_us(stages):
+    """Include the sender's loss pattern as well as all task periods."""
+    return lcm(*(s["period_us"] * s.get("delivery", {}).get("every", 1) for s in stages))
 
 
 def ancestry(stages, index, at):
     """Trace one reading backwards, using the common sample selected by the full delay band."""
-    ticks = []
-    for i in range(index, -1, -1):
-        stage = stages[i]
-        low, high = stage["transfer_us"] if i < index else (0, 0)
-        tick = last_tick(stage, at - low)
-        if low != high and tick != last_tick(stage, at - high):
+    ticks = [chain_delivery.last_tick(stages[index], at)]
+    for i in range(index - 1, -1, -1):
+        left, right = stages[i], stages[i + 1]
+        low, high = left["transfer_us"]
+        tick = chain_delivery.selected(left, right, ticks[-1], low)
+        if low != high and tick != chain_delivery.selected(left, right, ticks[-1], high):
             raise ValueError("transfer interval crosses a receiver boundary")
         ticks.append(tick)
-        at = tick
     return ticks[::-1]
 
 
@@ -126,7 +136,14 @@ def path(stages, ticks, *, onset=None):
         if previous is not None:
             span = at - previous
             low, high = stages[i - 1]["transfer_us"] if i else (0, 0)
-            row.update(span_us=span, transfer_us=[low, high], wait_us=[span - high, span - low])
+            sent = previous
+            if i and "delivery" in stages[i - 1]:
+                row["inbox"] = chain_delivery.snapshot(stages[i - 1], stages[i], at)
+                sent = row["inbox"]["write_us"]
+                if sent > previous:
+                    row["refresh_us"] = sent - previous
+                    row["skipped"] = chain_delivery.skipped_by(stages[i - 1], previous)
+            row.update(span_us=span, transfer_us=[low, high], wait_us=[at - sent - high, at - sent - low])
         rows.append(row)
         previous = at
     return rows
@@ -134,13 +151,9 @@ def path(stages, ticks, *, onset=None):
 
 def propagate(stages, onset):
     """First reaction to a persistent step. Independently use the other end of every delay band."""
-    at = onset
-    ticks = []
-    for stage in stages:
-        phase, period = stage["phase_us"], stage["period_us"]
-        tick = phase + max(0, (at - phase + period - 1) // period) * period
-        ticks.append(tick)
-        at = tick + stage["transfer_us"][1]
+    ticks = [chain_delivery.next_tick(stages[0], onset)]
+    for left, right in zip(stages, stages[1:]):
+        ticks.append(chain_delivery.first_read(left, right, ticks[-1], left["transfer_us"][1]))
     return ticks
 
 
@@ -152,26 +165,36 @@ def latency(stages, budget):
     second tick, then has the same downstream arrival. Empty intervals
     are refreshes. The intervals tile one cycle, including its wrap.
     """
-    cycle = lcm(*(s["period_us"] for s in stages))
+    cycle = cycle_us(stages)
     pivot = max(range(len(stages)), key=lambda i: stages[i]["period_us"])
     period = stages[pivot]["period_us"]
-    count = cycle // period
-    if count > budget[0] or cycle > MAX_US:
+    steady = chain_delivery.steady_from(stages)
+    if steady is None:
+        start = stages[pivot]["phase_us"]
+        stop = cycle
+        previous = ancestry(stages, pivot, start - period)[0]
+    else:
+        # A queue can differ only during filling. Include every live pivot
+        # tick up to the one used at the first steady endpoint, then one
+        # complete cycle of subsequent source intervals and their arrivals.
+        start = propagate(stages[:pivot + 1], 0)[-1]
+        stop = ancestry(stages, len(stages) - 1, steady)[pivot] + cycle + 1
+        previous = -1
+    count = (stop - start + period - 1) // period
+    if count > budget[0] or cycle > MAX_US or (steady is not None and steady + cycle > MAX_US):
         return dict(state="limited")
     budget[0] -= count
-    phase = stages[pivot]["phase_us"]
     tail = stages[pivot:]
-    previous = ancestry(stages, pivot, phase - period)[0]
     fastest, slowest = None, None
-    for at in range(phase, cycle, period):
+    for at in range(start, stop, period):
         source = ancestry(stages, pivot, at)[0]
         if source == previous:
             continue
         arrival = propagate(tail, at)[-1]
         if fastest is None or arrival - source < fastest[0]:
-            fastest = arrival - source, source % cycle
+            fastest = arrival - source, source % cycle if steady is None else source
         if slowest is None or arrival - previous - 1 > slowest[0]:
-            slowest = arrival - previous - 1, (previous + 1) % cycle
+            slowest = arrival - previous - 1, (previous + 1) % cycle if steady is None else previous + 1
         previous = source
 
     low, best_onset = fastest
@@ -181,6 +204,9 @@ def latency(stages, budget):
         return dict(state="limited")
     if best[-1] - best_onset != low or worst[-1] - worst_onset != high:
         raise ValueError("the reaction bound failed forward replay")
-    return dict(state="exact", cycle_us=cycle, range_us=[low, high], best_onset_us=best_onset,
-                worst_onset_us=worst_onset, best_path=path(stages, best, onset=best_onset),
-                worst_path=path(stages, worst, onset=worst_onset))
+    result = dict(state="exact", cycle_us=cycle, range_us=[low, high], best_onset_us=best_onset,
+                  worst_onset_us=worst_onset, best_path=path(stages, best, onset=best_onset),
+                  worst_path=path(stages, worst, onset=worst_onset))
+    if steady is not None:
+        result["steady_from_us"] = steady
+    return result

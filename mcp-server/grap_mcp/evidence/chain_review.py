@@ -34,8 +34,36 @@ def _span(pair):
     return "–".join(_number(v) for v in dict.fromkeys(pair))
 
 
+def _source(us):
+    return "Reset value" if us is None else f"Input at {_number(us)} ms"
+
+
 def _route(rule):
     return " → ".join(s["name"] for s in rule["stages"])
+
+
+def _has_delivery(report):
+    return any("delivery" in s for s in report["recordings"]["config"]["chain"]["stages"])
+
+
+def _policy(stage):
+    delivery = stage["delivery"]
+    kind = delivery["kind"]
+    if kind == "fifo":
+        overflow = "evict oldest" if delivery["overflow"] == "drop_oldest" else "reject newest"
+        return f'FIFO {delivery["capacity"]}, {overflow}'
+    if kind == "loss":
+        return f'periodic loss every {delivery["every"]} writes, offset {delivery["offset"]} (zero-based)'
+    if kind == "lag":
+        return f'lag by {delivery["writes"]} write' + ("s" if delivery["writes"] != 1 else "")
+    return "latest value"
+
+
+def _startup(plan):
+    for group in plan.get("startup_only", []):
+        yield (f'{", ".join(group["rules"])} agree at the endpoint for every input from '
+               f'{_number(group["same_from_us"])} ms onward. Their last distinguishing window '
+               f'is {_span(group["last_difference_us"])} ms after reset.')
 
 
 def _title(result):
@@ -66,6 +94,9 @@ def _next_reading(report):
         _, trial, reading = min(options, key=lambda item: item[0])
         channel = reading["channel"]
         action = f"Read {channel}" if reading["mapped"] else f"Instrument {channel}"
+        if trial["edge_us"] == [0, 0]:
+            return (f'{reading["id"]} · Hold the input predicate at 1 from reset. '
+                    f'{action} at {_span(reading["read_us"])} ms after reset.')
         return (f'{reading["id"]} · Switch the input predicate from 0 to 1 at {_span(trial["edge_us"])} ms. '
                 f'{action} at {_span(reading["read_us"])} ms. Both times start at reset.')
 
@@ -75,6 +106,7 @@ def summary(report):
     lines = [_title(result), f'  Training  {len(report["fit"]["possible"])} of {len(report["rules"])} possible']
     for group in _groups(report["plan"])[:8]:
         lines.append(f'  Same endpoint for every input  {", ".join(group)}')
+    lines.extend(f"  Startup only  {message}" for message in _startup(report["plan"]))
     if suggestion := _next_reading(report):
         lines.append(f"  Next measurement  {suggestion}")
     if report["plan"]["state"] == "limited":
@@ -83,9 +115,14 @@ def summary(report):
         if rule["id"] in result["possible"][:10]:
             latency = rule["latency"]
             bounds = _span(latency["range_us"]) + " ms" if "range_us" in latency else "cycle limit reached"
-            lines.append(f'  {rule["id"]}  {_route(rule)}  step response {bounds}')
+            policies = [f'{s["name"]} → {r["name"]} · {_policy(s)}'
+                        for s, r in zip(rule["stages"], rule["stages"][1:]) if "delivery" in s]
+            detail = f'  {", ".join(policies)}' if policies else ""
+            lines.append(f'  {rule["id"]}  {_route(rule)}  step response {bounds}{detail}')
     for trial in report["plan"]["experiments"][:10]:
-        lines.append(f'  {trial["id"]}  change input at {_span(trial["edge_us"])} ms')
+        change = ("start high at reset and hold" if trial["edge_us"] == [0, 0] else
+                  f'change input at {_span(trial["edge_us"])} ms')
+        lines.append(f'  {trial["id"]}  {change}')
         for q in trial["readings"]:
             label = q["channel"] if q["mapped"] else "Instrument " + q["channel"]
             lines.append(f'    {label} at {_span(q["read_us"])} ms')
@@ -99,9 +136,12 @@ def summary(report):
 def chains_csv(report):
     stream = StringIO()
     writer = csv.writer(stream, lineterminator="\n")
+    policies = ["kind", "capacity", "overflow", "writes", "every", "offset"] if _has_delivery(report) else []
+    extra = ["worst_refresh_us", "steady_from_us"] if policies else []
     writer.writerow(["chain", "training", "holdout", "step_min_us", "step_max_us", "position",
                      "stage", "period_us", "phase_us", "transfer_min_us", "transfer_max_us", "observe",
-                     "best_span_us", "worst_span_us", "worst_wait_min_us", "worst_wait_max_us"])
+                     "best_span_us", "worst_span_us", "worst_wait_min_us", "worst_wait_max_us",
+                     *(f"delivery_{k}" for k in policies), *extra])
     for rule in report["rules"]:
         key = rule["id"]
         test = report.get("holdout", {}).get("scores", {}).get(key, {})
@@ -109,12 +149,16 @@ def chains_csv(report):
         timing = latency.get("range_us", ["", ""])
         for i, stage in enumerate(rule["stages"], 1):
             spans = [""] * 4
+            refresh = ""
             if "worst_path" in latency:
                 worst = latency["worst_path"][i - 1]
                 spans = [latency["best_path"][i - 1]["span_us"], worst["span_us"], *worst["wait_us"]]
+                refresh = worst.get("refresh_us", 0)
+            policy = stage.get("delivery", {"kind": "latest"} if i < len(rule["stages"]) else {})
+            details = [refresh, latency.get("steady_from_us", "")] if policies else []
             writer.writerow([key, report["fit"]["scores"][key]["state"], test.get("state", ""), *timing, i,
                              stage["name"], stage["period_us"], stage["phase_us"], *stage["transfer_us"],
-                             stage["observe"] or "", *spans])
+                             stage["observe"] or "", *spans, *(policy.get(k, "") for k in policies), *details])
     return stream.getvalue()
 
 
@@ -124,23 +168,34 @@ def experiments_csv(report, *, blind=False):
     chain = report["recordings"]["config"]["chain"]
     keys = report["fit"]["possible"]
     extras = ["observed", "source_line"] if blind else [f"predicted_{k}" for k in keys]
+    include_sources = not blind and _has_delivery(report)
+    if include_sources:
+        extras.extend(f"source_us_{k}" for k in keys)
     writer.writerow(["run", "reading", "input", "before", "after", "change_from_us", "change_through_us",
                      "observe", "mapped", "read_from_us", "read_through_us", *extras])
     for trial in report["plan"]["experiments"]:
         for row in trial["readings"]:
             values = ["", ""] if blind else [row["predicted"][key] for key in keys]
-            writer.writerow([trial["id"], row["id"], chain["input"], *chain["levels"], *trial["edge_us"],
+            if include_sources:
+                values.extend(row["sources"][k] if row["sources"][k] is not None else "reset" for k in keys)
+            before, after = chain["levels"]
+            if trial["edge_us"] == [0, 0]:
+                before = after
+            writer.writerow([trial["id"], row["id"], chain["input"], before, after, *trial["edge_us"],
                              row["channel"], int(row["mapped"]), *row["read_us"], *values])
     for control in report["plan"].get("controls", []):
         level = control["level"]
         value = chain["levels"][level]
         values = ["", ""] if blind else [level] * len(keys)
+        if include_sources:
+            values.extend([""] * len(keys))
         writer.writerow([control["id"], "control", chain["input"], value, value, "", "",
                          RESPONSE, 1, control["read_from_us"], "", *values])
     return stream.getvalue()
 
 
 def _screening(report):
+    show_sources = _has_delivery(report)
     yield ('<h2>Which routes fit?</h2><section><div class="scroll"><table><thead><tr>'
            '<th>Route and task periods (ms)</th><th>Transfer after each task (ms)</th>'
            '<th>Step response (ms)</th><th>Evidence</th></tr></thead><tbody>')
@@ -150,7 +205,9 @@ def _screening(report):
         test = report.get("holdout", {}).get("scores", {}).get(key)
         latest = test or fit
         style = ' class="hit"' if latest["state"] == "supported" else ""
-        transfers = [f'{s["name"]} · {_span(s["transfer_us"])}' for s in stages if s["transfer_us"][1]]
+        transfers = [f'{s["name"]} · {_span(s["transfer_us"])}' +
+                     (f'<small>{_policy(s)}</small>' if "delivery" in s else "")
+                     for s in stages if s["transfer_us"][1] or "delivery" in s]
         periods = " → ".join(_number(s["period_us"]) for s in stages)
         phases = " → ".join(_number(s["phase_us"]) for s in stages)
         yield (f'<tr{style}><td><b>{key}</b> · <span class="route">{_route(rule)}</span>'
@@ -163,6 +220,8 @@ def _screening(report):
             reason = f'predicted {row["predicted"]}, observed {row["observed"]}'
             if conflict := latest.get("conflict"):
                 reason = f'conflicts with line {conflict["line"]} on the same input sample'
+            elif show_sources:
+                reason = f'{_source(row["source_us"])} · {reason}'
             yield (f'<b class="bad">Refuted</b><small>{row["run"]} line {row["line"]} · {row["channel"]}'
                    f' · {reason}</small>')
         else:
@@ -185,8 +244,14 @@ def _equivalence(report):
     if "endpoint" not in plan:
         yield 'The common schedule exceeded the comparison budget. Equivalence is unresolved.</section>'
         return
-    yield (f'<p>Grap compared source sample times throughout the {_number(plan["cycle_us"])} ms '
-           'repeating schedule of the training survivors.</p>')
+    if "startup_only" in plan:
+        yield (f'<p>Grap compared startup and a full {_number(plan["cycle_us"])} ms repeating schedule '
+               'of the training survivors.</p>')
+        for message in _startup(plan):
+            yield f'<p class="meta"><b>Startup only</b> · {message}</p>'
+    else:
+        yield (f'<p>Grap compared source sample times throughout the {_number(plan["cycle_us"])} ms '
+               'repeating schedule of the training survivors.</p>')
     for group in _groups(plan):
         yield (f'<p class="meta"><b>{", ".join(group)}</b> use the same input sample for every endpoint '
                'reading. No input waveform can distinguish them at the endpoint under this model.</p>')
@@ -203,6 +268,16 @@ def _equivalence(report):
     yield '</section>'
 
 
+def _predictions(reading, bit, show_sources):
+    keys = [key for key, predicted in reading["predicted"].items() if predicted == bit]
+    if not show_sources:
+        return ", ".join(keys)
+    groups = {}
+    for key in keys:
+        groups.setdefault(reading["sources"][key], []).append(key)
+    return "".join(f'{", ".join(group)}<small>{_source(us)}</small>' for us, group in groups.items())
+
+
 def _experiments(report):
     trials = report["plan"]["experiments"]
     if not trials:
@@ -211,26 +286,36 @@ def _experiments(report):
     chain = config["chain"]
     name = config["signals"][chain["input"]]
     before, after = chain["levels"]
-    yield ('<h2 id="steps">Distinguishing experiments</h2><section>'
-           f'<p>Start each run from reset. Switch {escape(name["signal"])} from {before} to {after} '
-           f'{escape(name["unit"])} once in the change window. Hold through all readouts. '
-           'Values in the same predicate bands give the same predictions.</p>'
-           '<div class="scroll"><table><thead><tr><th>Run · change (ms)</th><th>Read (ms)</th>'
+    show_sources = _has_delivery(report)
+    yield '<h2 id="steps">Distinguishing experiments</h2><section>'
+    initial = any(t["edge_us"] == [0, 0] for t in trials)
+    if initial:
+        yield (f'<p>For a run marked <b>Start high</b>, set {escape(name["signal"])} to '
+               f'{after} {escape(name["unit"])} at reset and hold it. High means predicate 1.</p>')
+    prefix = "For all other runs, switch" if initial else "Start each run from reset. Switch"
+    if not initial or len(trials) > 1:
+        yield (f'<p>{prefix} {escape(name["signal"])} from {before} to {after} '
+               f'{escape(name["unit"])} once in the change window. Hold through all readouts. '
+               'Values in the same predicate bands give the same predictions.</p>')
+    yield ('<div class="scroll"><table><thead><tr><th>Run · change (ms)</th><th>Read (ms)</th>'
            '<th>Predict 0</th><th>Predict 1</th><th>Held-out readings</th></tr></thead><tbody>')
     for trial in trials:
         for reading in trial["readings"]:
             signal = config["signals"].get(reading["channel"], {}).get("signal")
             label = escape(signal) if signal else "Instrument " + reading["channel"]
-            yield (f'<tr><td>{reading["id"]} · {_span(trial["edge_us"])}</td>'
+            change = "Start high" if trial["edge_us"] == [0, 0] else _span(trial["edge_us"])
+            yield (f'<tr><td>{reading["id"]} · {change}</td>'
                    f'<td><b>{label}</b><small>{_span(reading["read_us"])}</small></td>')
             for bit in (0, 1):
-                yield '<td>' + ", ".join(k for k, v in reading["predicted"].items() if v == bit) + '</td>'
+                yield f'<td>{_predictions(reading, bit, show_sources)}</td>'
             hits = report.get("holdout", {}).get("observations", {}).get(reading["id"], [])
             text = "<br>".join(f'<b>{r["observed"]}</b> · {r["run"]} line {r["line"]}' for r in hits[:6])
             yield f'<td>{text or "Open"}</td></tr>'
+    stimulus = ("with the specified initial level and any rise inside the change window." if initial else
+                "with one rise bracketed inside the change window.")
     yield ('</tbody></table></div><p class="sub">Times run from reset. Readings with the same run number '
-           'share a step. Credit requires coverage from reset through that reading, with one rise bracketed '
-           'inside the change window. All measured rows still test the routes.</p>')
+           'share a step. Credit requires coverage from reset through that reading, '
+           f'{stimulus} All measured rows still test the routes.</p>')
     if controls := report["plan"].get("controls"):
         yield ('<h3>Control readings</h3><p>Steps alone can miss an endpoint level. '
                'Use these separate runs if the recordings lack matching low or high readings.</p>')
@@ -255,6 +340,9 @@ def _bar(path, start, end, reaction):
     yield '<div class="bar">'
     at = start
     for i, stage in enumerate(path):
+        if reaction and "refresh_us" in stage:
+            yield block(at, at + stage["refresh_us"], "#946017", "Later write")
+            at += stage["refresh_us"]
         if stage["us"] > at:
             if not reaction and i == 0:
                 yield f'<span style="width:{100 * (stage["us"] - at) / (end - start):.6f}%"></span>'
@@ -291,6 +379,12 @@ def _journey(result):
     for bound in step["constraints"]:
         yield (f'<p>{bound["channel"]} on line {bound["line"]} requires input {bound["observed"]} '
                f'at {_number(bound["source_us"])} ms.</p>')
+    for sender, receiver in zip(step["path"], step["path"][1:]):
+        if "skipped" in receiver:
+            yield (f'<p class="meta">The first {sender["stage"]} write at {_number(sender["us"])} ms '
+                   f'was {receiver["skipped"]}. The {receiver["stage"]} task picked the write at '
+                   f'{_number(receiver["inbox"]["write_us"])} ms, {_number(receiver["refresh_us"])} ms later.</p>')
+    refresh = any("refresh_us" in hop for hop in step["path"])
     if end > start:
         yield '<div class="scroll"><div class="barblock">'
         for label, item in (("First delivery", step), ("Selected sample", ref)):
@@ -300,13 +394,17 @@ def _journey(result):
         yield '<div class="legend">'
         for i, stage in enumerate(step["path"]):
             yield f'<span style="border-color:{_COLORS[i]}">{stage["stage"]}</span>'
+        if refresh:
+            yield '<span style="border-color:#946017">Until later write</span>'
         yield f'<span style="border-color:{_COLORS[-1]}">logger</span></div></div></div>'
+    extra = '<th>Until later write (ms)</th>' if refresh else ""
     yield ('<div class="scroll"><table><thead><tr><th>Task</th><th>First delivery (ms)</th>'
-           '<th>Incoming transfer (ms)</th><th>Wait for first delivery (ms)</th>'
+           f'{extra}<th>Incoming transfer (ms)</th><th>Wait for first delivery (ms)</th>'
            '<th>Selected update (ms)</th><th>Wait for selected update (ms)</th></tr></thead><tbody>')
     for first, last in zip(step["path"], ref["path"], strict=True):
         wait = _span(last["wait_us"]) if "wait_us" in last else "—"
-        yield (f'<tr><th>{last["stage"]}</th><td>{_number(first["us"])}</td>'
+        extra = f'<td>{_number(first.get("refresh_us", 0))}</td>' if refresh else ""
+        yield (f'<tr><th>{last["stage"]}</th><td>{_number(first["us"])}</td>{extra}'
                f'<td>{_span(first["transfer_us"])}</td><td>{_span(first["wait_us"])}</td>'
                f'<td>{_number(last["us"])}</td><td>{wait}</td></tr>')
     yield ('</tbody></table></div><p class="sub">Transfer and wait share one fixed interval. '
@@ -315,30 +413,72 @@ def _journey(result):
            f'Selected input on line(s) {", ".join(map(str, ref["input_lines"]))}.</p></section>')
 
 
+def _inboxes(report, result):
+    """Distinguish observations from message counts implied by each surviving rule."""
+    if not _has_delivery(report):
+        return
+    examples = []
+    for rule in report["rules"]:
+        key = rule["id"]
+        if key not in result["possible"]:
+            continue
+        refs = result["scores"][key]["examples"]
+        ref = next((r for r in refs if r["channel"] == RESPONSE and r["observed"]), None)
+        if ref:
+            for sender, hop in zip(rule["stages"], ref["path"][1:]):
+                if "inbox" in hop:
+                    examples.append((key, ref, sender, hop))
+    if not examples:
+        return
+    yield ('<h2>Which write did the receiver use?</h2><section>'
+           '<p>Each row traces a confirmed high reading. The model infers the inbox contents '
+           'at the poll that supplied that reading.</p><div class="scroll"><table><thead><tr>'
+           '<th>Chain and measurement</th><th>Receiver · poll (ms)</th><th>Write used (ms)</th>'
+           '<th>Behind latest (ms)</th><th>Offered</th><th>Dropped</th><th>Queued</th></tr></thead><tbody>')
+    for key, ref, sender, hop in examples:
+        inbox = hop["inbox"]
+        yield (f'<tr><th>{key} · {ref["run"]} line {ref["line"]}<small>{_policy(sender)}</small></th>'
+               f'<td>{hop["stage"]} · {_number(hop["us"])}</td><td>{_number(inbox["write_us"])}</td>'
+               f'<td>{_number(inbox["behind_us"])}</td><td>{inbox["offered"]}</td>'
+               f'<td>{inbox["dropped"]}</td><td>{inbox["pending"]}</td></tr>')
+    yield ('</tbody></table></div><p class="sub">Offered counts writes due by the poll since reset. '
+           'Dropped counts FIFO overflow or periodic loss. Queued counts items left after consumption. '
+           'The age difference compares the chosen write with the newest one due, before losses.</p></section>')
+
+
 def _latency(report, result):
     """Keep simultaneous bounds together so readers can add the elapsed times."""
     rules = [r for r in report["rules"] if r["id"] in result["possible"]
              and r["latency"]["state"] == "exact"]
     if not rules:
         return
+    explanation = ('Elapsed time includes any wait for a later write, its transfer and the wait for the consumer.'
+                   if _has_delivery(report) else
+                   'Elapsed time includes the incoming transfer and the wait for that task.')
     yield ('<h2>Where does the time go?</h2><p>Each column follows one complete step from onset to '
-           'the final task. Elapsed time includes the incoming transfer and the wait for that task.</p>')
+           f'the final task. {explanation}</p>')
     for rule in rules:
         timing = rule["latency"]
         best, worst = timing["range_us"]
+        fill = (f'. Startup is included. The path repeats from {_number(timing["steady_from_us"])} ms '
+                f'every {_number(timing["cycle_us"])} ms' if "steady_from_us" in timing else
+                f' in a {_number(timing["cycle_us"])} ms cycle')
+        refresh = any("refresh_us" in hop for hop in timing["worst_path"])
+        extra = '<th>Until later write (ms)</th>' if refresh else ""
         yield (f'<details{" open" if len(rules) == 1 else ""}><summary>{rule["id"]} · {_route(rule)} · '
                f'{_span(timing["range_us"])} ms</summary><div class="body">'
                f'<p>The fastest step begins at {_number(timing["best_onset_us"])} ms and the slowest '
-               f'at {_number(timing["worst_onset_us"])} ms in a {_number(timing["cycle_us"])} ms cycle.</p>'
+               f'at {_number(timing["worst_onset_us"])} ms{fill}.</p>'
                '<div class="scroll"><table><thead><tr><th>Task</th><th>Fastest step (ms)</th>'
-               '<th>Slowest step (ms)</th><th>Incoming transfer (ms)</th>'
+               f'<th>Slowest step (ms)</th>{extra}<th>Incoming transfer (ms)</th>'
                '<th>Wait on slowest step (ms)</th></tr></thead><tbody>')
         for fast, slow in zip(timing["best_path"], timing["worst_path"], strict=True):
+            extra = f'<td>{_number(slow.get("refresh_us", 0))}</td>' if refresh else ""
             yield (f'<tr><th>{slow["stage"]}</th><td>{_number(fast["span_us"])}</td>'
-                   f'<td>{_number(slow["span_us"])}</td><td>{_span(slow["transfer_us"])}</td>'
+                   f'<td>{_number(slow["span_us"])}</td>{extra}<td>{_span(slow["transfer_us"])}</td>'
                    f'<td>{_span(slow["wait_us"])}</td></tr>')
         yield (f'<tr class="hit"><th>Total</th><td>{_number(best)}</td><td>{_number(worst)}</td>'
-               '<td colspan="2">Excludes logger delay</td></tr></tbody></table></div>')
+               f'<td colspan="{3 if refresh else 2}">Excludes logger delay</td></tr></tbody></table></div>')
         if any(s["transfer_us"][0] != s["transfer_us"][1] for s in rule["stages"]):
             yield ('<p class="sub">Every delay in one interval gives each consumer tick the same input. '
                    'To separate travel time from waiting, timestamp departure and arrival of the same '
@@ -350,12 +490,14 @@ def _page(report):
     data = report["recordings"]
     result = report.get("holdout", report["fit"])
     name = data["config"]["signals"][RESPONSE]["signal"]
+    model = ("Periodic tasks use the configured delivery policies." if _has_delivery(report) else
+             "Periodic tasks read the latest delivered value.")
     yield ('<!doctype html><html lang="en"><meta charset="utf-8">'
            '<meta name="viewport" content="width=device-width,initial-scale=1">'
            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
            f'<title>Grap · Task chains</title><style>{_STYLE}{signal_review._CSS}{_CSS}</style><main><header>'
            f'<div class="kicker">Grap · Distributed execution</div><h1>{_title(result)}</h1>'
-           f'<p>{escape(name)} · Periodic tasks read the latest delivered value. '
+           f'<p>{escape(name)} · {model} '
            'Timing agreement alone cannot establish the architecture.</p></header><div class="stats">')
     gaps = sum(len(r["gaps"]) for r in data["runs"])
     for n, label in ((len(report["rules"]), "Task chains"), (len(report["fit"]["possible"]), "After training"),
@@ -368,6 +510,7 @@ def _page(report):
     if suggestion := _next_reading(report):
         yield f'<p class="meta"><b>Next measurement</b> · {suggestion} <a href="#steps">See predictions</a></p>'
     yield from _journey(result)
+    yield from _inboxes(report, result)
     yield from _latency(report, result)
     yield from _equivalence(report)
     yield from _screening(report)

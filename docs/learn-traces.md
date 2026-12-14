@@ -120,6 +120,8 @@ separate IDs. Use [clock inference](signal-clock.md) to estimate the
 period, phase and jitter of one task. When several tasks pass the
 signal along, [compare execution chains](signal-chain.md) to separate
 transport time from scheduling waits and plan intermediate measurements.
+If the receiver can read an older update, [compare delivery policies](signal-delivery.md)
+and check whether an early reading can distinguish them.
 The general controller learner above uses explicit input and output pairs.
 
 ## Reproduce and inspect the evidence
