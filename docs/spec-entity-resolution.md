@@ -80,6 +80,13 @@ strip surrounding brackets and a trailing `()`; split on underscores and case ch
    of an identified entity. If several entities match, prefer in this order: same source, same file
    set, same release. If that still leaves more than one, **link to none** and record the
    candidates as ambiguous.
+
+   The automotive build also indexes DBC frame names, hexadecimal identifiers, full and
+   bare signal names, and explicit aliases. It compares DBC spellings with case folded
+   as well as the Stage 0 form. A collision on these names stays ambiguous across the
+   entire input set, even if a scope preference would select one. A rebuild rechecks
+   automatic identifier links and appends a retraction when a target is no longer unique.
+   Reviews on unchanged spans stay in force.
 2. **Defined alias.** The mention equals a name that a definition in scope assigns to an entity:
    a glossary entry, an "X — hereafter Y", an abbreviation list. A definition applies inside the
    source that states it, and nowhere else unless the owner marks that source as a shared glossary.

@@ -6,7 +6,8 @@ For one item, each statement contributes:
 - every identifier the R-09 rule finds inside any of its spans (the unit,
   the subject, the condition, the required behaviour, each values span, and
   the exception);
-- each ``values_and_timing`` span that is itself an identifier.
+- each ``values_and_timing`` span that is itself an identifier,
+- whole tokens from a supplied reference vocabulary, including plain names.
 
 A token with no letter is never a mention.
 
@@ -18,7 +19,7 @@ entity-resolution stages. A second call with the same rows does not write.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from grap_mcp.kee.resolution.backfill import _sentence
 from grap_mcp.kee.resolution.tables import Mention, ResolutionTables
@@ -35,6 +36,9 @@ from grap_mcp.kee.working_graph import (
 # never a mention: ``0x01`` stays, ``100`` and ``5.0`` do not.
 _EDGE_PUNCT = ".,;:!?()\"'`<>"
 
+# Scan the whole token so that an unknown qualifier cannot link by its suffix.
+_REFERENCE = re.compile(r"(?<![\w./])(?:0[xX][a-fA-F0-9]+|[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*)(?![\w/]|\.\w)")
+
 _PARTS = ("unit", "subject", "condition", "required_behaviour", "exception")
 
 
@@ -44,6 +48,7 @@ def write_statement_mentions(
     source_id: str,
     item_id: str,
     statements: Sequence[Statement],
+    *, is_reference: Callable[[str], bool] | None = None,
 ) -> list[int]:
     """Replace one item's mentions with the rows its statements produce.
 
@@ -54,15 +59,18 @@ def write_statement_mentions(
         raise TypeError("text must be a string")
     if not isinstance(tables, ResolutionTables):
         raise TypeError("tables must be ResolutionTables")
-    desired = _mentions(text, source_id, item_id, statements)
+    desired = _mentions(text, source_id, item_id, statements, is_reference)
     existing = tables.mentions_for_item(source_id, item_id)
     if [_signature(row) for row in existing] == [_signature(row) for row in desired]:
         return [row.mention_id for row in existing]
-    return tables.replace_item_mentions(source_id, item_id, desired)
+    return tables.replace_item_mentions(
+        source_id, item_id, desired, preserve_unchanged=is_reference is not None,
+    )
 
 
 def _mentions(
     text: str, source_id: str, item_id: str, statements: Sequence[Statement],
+    is_reference: Callable[[str], bool] | None = None,
 ) -> list[Mention]:
     rows = _statement_rows(statements)
     found: dict[tuple[int, int], str] = {}
@@ -77,6 +85,10 @@ def _mentions(
             _add(found, text, statement.subject, "subject", extractor)
         for field, span in _part_spans(statement):
             start, end = _check_span(span, field, text)
+            if field == "unit" and is_reference is not None:
+                for match in _REFERENCE.finditer(text, start, end):
+                    if is_reference(match.group()):
+                        _add(found, text, match.span(), field, extractor)
             for ident_start, ident_end in _identifier_spans(text[start:end], start):
                 _add(found, text, (ident_start, ident_end), field, extractor)
         for span in statement.values_and_timing:

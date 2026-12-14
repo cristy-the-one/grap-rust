@@ -422,3 +422,22 @@ def test_empty_sealed_sheet_writes_nothing(tmp_path, capsys):
     assert exc.value.code not in (0, None)
     assert_nothing_written(out)
     assert_report(capsys.readouterr().out, expected_report(chosen, n_sources, items))
+
+
+def test_informal_packet_rules_are_selectable_and_keep_unselected_items(tmp_path):
+    write_reqif(tmp_path, "body.reqif", [
+        ("mod", "requirement", "The controller SHALL wake."),
+        ("word", "requirement", "Shallow water and mustard."),
+        ("eq", "requirement", "Short press = flash"),
+        ("test", "requirement", "KeepAlive == 1"),
+        ("period", "requirement", "Transmitted every 100 ms."),
+        ("row", "requirement", "ID: 0x120; Name: LMP_CMD; Cycle: 100 ms"),
+        ("weak", "requirement", "The UI should flash."),
+        ("title", "heading", "Send every 10 ms"),
+    ])
+    items = packet.read_items(tmp_path)
+    assert len(items) == 8
+    assert {i.item_id for i in items if packet._eligible(i)} == {"mod", "eq", "period", "row"}
+    assert next(i for i in items if i.item_id == "word").attributes["normative"] == "false"
+    limited = packet.read_items(tmp_path, triggers=("modal", "should"))
+    assert {i.item_id for i in limited if packet._eligible(i)} == {"mod", "weak"}

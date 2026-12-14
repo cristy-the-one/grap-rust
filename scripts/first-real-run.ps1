@@ -21,11 +21,15 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$RunId,
+    [Parameter(Mandatory)][ValidatePattern("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")][string]$RunId,
     [string]$RunsRoot = "D:\grap-runs",
     [string[]]$ReqIf = @(),
     [string[]]$Dbc = @(),
     [string[]]$Arxml = @(),
+    [string]$Aliases,
+    [string]$JUnit,
+    [string[]]$TestSource = @(),
+    [switch]$KeepRejected,
     [Parameter(Mandatory)][string]$Release,
     [Parameter(Mandatory)][string[]]$ScopeIds,
     [string]$Recording,
@@ -50,8 +54,11 @@ $Phase = "check"
 
 function Stop-Run([string]$why) {
     if ($script:Phase -eq "check" -and $Start -eq 0 -and (Test-Path $Run)) {
-        # Nothing has run yet: leave no folder, so the same run id can be used again.
-        Remove-Item -Recurse -Force $Run
+        # Only the report and empty directories created by this invocation.
+        Remove-Item -LiteralPath (Join-Path $Run "report.md") -Force -ErrorAction SilentlyContinue
+        foreach ($folder in @((Join-Path $Run "logs"), (Join-Path $Run "in"), $Run)) {
+            try { [System.IO.Directory]::Delete($folder) } catch { } # Leave nonempty folders alone.
+        }
     }
     Add-Report "**Stopped:** $why"
     if ($script:Phase -eq "run") { Add-Scorecard }
@@ -114,7 +121,7 @@ function Add-Scorecard {
 
 function Add-ModelHint([string]$log) {
     # grap's own error text, never requirement text: safe to match and report.
-    if ((Test-Path $log) -and (Select-String -Path $log -SimpleMatch "finish_reason='length'" -Quiet)) {
+    if ((Test-Path $log) -and (Select-String -Path $log -Pattern "finish_reason='?length" -Quiet)) {
         Add-Report "The model hit its output cap (finish_reason=length), so grap refused the cut-off reply. For a reasoning model, set GRAP_LLM_EXTRA_BODY='{`"chat_template_kwargs`": {`"enable_thinking`": false}}'. Otherwise raise GRAP_LLM_MAX_TOKENS (now $(if ($env:GRAP_LLM_MAX_TOKENS) { $env:GRAP_LLM_MAX_TOKENS } else { '2048, the default' }))."
     }
 }
@@ -157,7 +164,7 @@ if ($Model) { $env:GRAP_LLM_MODEL = $Model }
 if ($BaseUrl) { $env:GRAP_LLM_BASE_URL = $BaseUrl }
 
 if ($Start -eq 0) {
-    if (Test-Path (Join-Path $Run "report.md")) {
+    if (Test-Path -LiteralPath $Run) {
         Write-Host "Run $RunId already exists at $Run. Use a new -RunId, or -From to resume." -ForegroundColor Red
         exit 1
     }
@@ -186,10 +193,16 @@ $pyVersion = (& $Py --version 2>&1 | Out-String).Trim()
 if ($Start -eq 0) {
     if ($ReqIf.Count -eq 0) { Stop-Run "give at least one -ReqIf." }
     if ($Dbc.Count -eq 0) { Stop-Run "give at least one -Dbc." }
-    foreach ($f in @($ReqIf + $Arxml + ($Dbc | ForEach-Object { (Split-Channel $_)[0] }))) {
-        if (-not (Test-Path $f -PathType Leaf)) { Stop-Run "input not found: $f" }
+    if ($TestSource.Count -and -not $JUnit) { Stop-Run "-TestSource requires -JUnit." }
+    $files = @($ReqIf + $Arxml + $TestSource + @($Dbc | ForEach-Object { (Split-Channel $_)[0] }))
+    foreach ($optional in $Recording, $Aliases, $JUnit) { if ($optional) { $files += $optional } }
+    $names = @{}
+    foreach ($f in $files) {
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { Stop-Run "input not found: $f" }
+        $name = Split-Path -Leaf $f
+        if ($names.ContainsKey($name)) { Stop-Run "Input files need distinct file names." }
+        $names[$name] = $true
     }
-    if ($Recording -and -not (Test-Path $Recording -PathType Leaf)) { Stop-Run "recording not found: $Recording" }
 }
 
 $modelLine = "stub (no model)"
@@ -208,9 +221,7 @@ if ($Provider -eq "local" -and $Start -le 2) {
     if ($modelId -notin $listed) { Stop-Run "model '$modelId' is not served at $base. It lists: $($listed -join ', '). Pass -Model." }
     $maxTokens = $env:GRAP_LLM_MAX_TOKENS
     if (-not $maxTokens) { $maxTokens = "2048 (default)" }
-    $extra = $env:GRAP_LLM_EXTRA_BODY
-    if (-not $extra) { $extra = "none" }
-    $modelLine = "$modelId at $base, max_tokens $maxTokens, extra body $extra"
+    $modelLine = "$modelId at $hostName, max_tokens $maxTokens"
 }
 
 if ($Start -le 3 -and ($Recording -or $Start -eq 3)) {
@@ -228,15 +239,15 @@ if ($Start -le 3 -and ($Recording -or $Start -eq 3)) {
 
 # Inputs are copied into the run folder, so the run is self-contained.
 if ($Start -eq 0) {
-    $inputs = @()
-    foreach ($f in $ReqIf + $Arxml) { Copy-Item $f (Join-Path $Run "in") }
-    foreach ($d in $Dbc) { Copy-Item (Split-Channel $d)[0] (Join-Path $Run "in") }
-    if ($Recording) { Copy-Item $Recording (Join-Path $Run "in") }
+    foreach ($f in $files) { Copy-Item -LiteralPath $f -Destination (Join-Path $Run "in") }
     $settings = [ordered]@{
         reqif = @($ReqIf | ForEach-Object { Split-Path -Leaf $_ })
         arxml = @($Arxml | ForEach-Object { Split-Path -Leaf $_ })
         dbc = @($Dbc | ForEach-Object { $p = Split-Channel $_; (Split-Path -Leaf $p[0]) + $p[1] })
         recording = $(if ($Recording) { Split-Path -Leaf $Recording } else { $null })
+        aliases = $(if ($Aliases) { Split-Path -Leaf $Aliases })
+        junit = $(if ($JUnit) { Split-Path -Leaf $JUnit })
+        testSource = @($TestSource | ForEach-Object { Split-Path -Leaf $_ })
         release = $Release
         scope = @($ScopeIds | ForEach-Object { $_ -split "," } | Where-Object { $_ })
     }
@@ -249,7 +260,8 @@ $Phase = "run"
 Add-Report "- grap-rust $grapCommit, $pyVersion, model: $modelLine"
 if ($Start -eq 0) {
     Add-Report "- inputs: $(@($settings.reqif).Count) ReqIF, $(@($settings.dbc).Count) DBC, $(@($settings.arxml).Count) ARXML, recording: $(if ($settings.recording) { 'yes' } else { 'no' }); scope: $(@($settings.scope).Count) requirements"
-    foreach ($name in @($settings.reqif) + @($settings.arxml) + @($settings.dbc | ForEach-Object { (Split-Channel $_)[0] }) + @($settings.recording)) {
+    foreach ($file in $files) {
+        $name = Split-Path -Leaf $file
         if ($name) { Add-Content (Join-Path $Run "inputs.sha256") "$(Get-Sha (Join-Path $in $name))  $name" -Encoding utf8 }
     }
 }
@@ -260,6 +272,9 @@ function Build-Args([string]$out, [string]$provider) {
     foreach ($n in @($settings.reqif)) { if ($n) { $a += @("--reqif", (Join-Path $in $n)) } }
     foreach ($n in @($settings.arxml)) { if ($n) { $a += @("--arxml", (Join-Path $in $n)) } }
     foreach ($n in @($settings.dbc)) { if ($n) { $a += @("--dbc", (Join-Path $in (Split-Channel $n)[0])) } }
+    if ($settings.aliases) { $a += @("--aliases", (Join-Path $in $settings.aliases)) }
+    if ($settings.junit) { $a += @("--junit", (Join-Path $in $settings.junit)) }
+    foreach ($n in $settings.testSource) { $a += @("--test-source", (Join-Path $in $n)) }
     $a += @("--release", $settings.release, "--out", (Join-Path $Run $out), "--provider", $provider)
     return $a
 }
@@ -277,6 +292,11 @@ if ($Start -le 1) {
         $r = Invoke-Step "build-stub" (Build-Args "graph-stub" "stub")
         Report-Build $r "stub"
         if ($r.Code -ne 0) { Stop-Run "the stub build failed. See logs\build-stub.log." }
+        $check = Invoke-Step "preflight" @((Join-Path $Repo "scripts\generate_test_spec.py"),
+            "--preflight", "--graph", (Join-Path $Run "graph-stub"),
+            "--scope-ids", (@($settings.scope) -join ","))
+        Add-Report "Stub context check exit $($check.Code)"
+        if ($check.Code -ne 0) { Stop-Run "Check the selected requirements in logs\preflight.log." }
     }
     $r = Invoke-Step "build" (Build-Args "graph-out" $Provider)
     Report-Build $r $Provider
@@ -292,12 +312,14 @@ if ($Start -le 2) {
         "--run-id", $RunId, "--scope-ids", (@($settings.scope) -join ","),
         "--provider", $Provider, "--out", (Join-Path $Run "spec-out"))
     if ($Provider -eq "stub") { $a += @("--stub-reply", $StubReply) }
+    if ($KeepRejected) { $a += @("--keep-rejected", (Join-Path $Run "rejected")) }
     $r = Invoke-Step "generate" $a
     Add-Report ""
     Add-Report "### generate: exit $($r.Code), $($r.Seconds) s"
     # The summary lines are lower-case key=value counts. A traceback line starts with a
     # capital or a space, and a line with a quote could carry text: neither is kept.
     $status = $r.Lines |
+        Where-Object { $_ -notmatch '^(scope|case)=' } |
         Where-Object { ($_ -cmatch '^[a-z_][a-z_0-9-]*[ =]' -or $_ -match "^$([regex]::Escape($RunId)) ") -and $_ -notmatch "[`"']" } |
         ForEach-Object { $_ -replace [regex]::Escape($Run), '<run>' }
     Add-Report '```'

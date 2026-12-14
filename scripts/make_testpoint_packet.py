@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write an empty Sheet 4 test-point packet from a corpus folder.
 
-Eligible items are requirements whose text contains ``shall`` or ``must``.
+Eligible items are selected by configurable requirement triggers.
 Sources are ordered by ``sha256(seed + source_id)``. At most 4 items are
 taken from a source, in ``sha256(seed + source_id + item_id)`` order. Every
 fourth source in that order is sealed. Label columns are left blank.
@@ -19,6 +19,7 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -52,11 +53,30 @@ def _item_rank(seed: str, source_id: str, item_id: str) -> str:
     return hashlib.sha256(f"{seed}{source_id}{item_id}".encode("utf-8")).hexdigest()
 
 
-def _eligible(item) -> bool:
-    if item.kind_hint != "requirement":
+_TRIGGERS = {
+    "modal": re.compile(r"\b(?:shall|must)\b", re.I),
+    "should": re.compile(r"\bshould\b", re.I),
+    "assignment": re.compile(r"^\s*[\w .-]+\s*=(?!=)\s*\S", re.M),
+    "period": re.compile(r"\bevery\s+\d+(?:[.,]\d+)?\s*(?:ns|us|µs|ms|s|sec|min)\b", re.I),
+    # The wiki converter renders one row as "Heading: value; Heading: value".
+    "table": re.compile(r"^[^:;\n]+:\s*[^;\n]+;\s*[^:;\n]+:\s*\S", re.M),
+}
+_DEFAULT_TRIGGERS = ("modal", "assignment", "period", "table")
+
+
+def _normative(item, triggers) -> bool:
+    if item.kind_hint not in {"requirement", "table"}:
         return False
-    text = item.text or ""
-    return "shall" in text or "must" in text
+    declared = item.attributes.get("normative", "").strip().casefold()
+    if declared in {"true", "1", "yes", "false", "0", "no"}:
+        return declared in {"true", "1", "yes"}
+    if item.kind_hint == "table" and "table" in triggers:
+        return True
+    return any(_TRIGGERS[name].search(item.text or "") for name in triggers)
+
+
+def _eligible(item) -> bool:
+    return item.attributes.get("normative") == "true"
 
 
 def _readers() -> dict:
@@ -71,7 +91,7 @@ def _readers() -> dict:
     return readers
 
 
-def read_items(corpus_root: Path) -> list:
+def read_items(corpus_root: Path, *, triggers=_DEFAULT_TRIGGERS) -> list:
     """One SourceItem per item the readers return. A file that cannot be parsed raises."""
     root = Path(corpus_root)
     if not root.is_dir():
@@ -85,7 +105,9 @@ def read_items(corpus_root: Path) -> list:
     items = []
     for path in paths:
         reader = readers[path.suffix.lower()]
-        items.extend(reader(path, corpus_root=root))
+        for item in reader(path, corpus_root=root):
+            item.attributes["normative"] = "true" if _normative(item, triggers) else "false"
+            items.append(item)
     return items
 
 
@@ -160,13 +182,14 @@ def _file_hashes(chosen) -> list[dict[str, str]]:
     return hashes
 
 
-def build_packet(corpus_root: Path, corpus: str, seed: str, items: int, out: Path) -> None:
+def build_packet(corpus_root: Path, corpus: str, seed: str, items: int, out: Path,
+                 *, triggers=_DEFAULT_TRIGGERS) -> None:
     if corpus not in ("law-ro", "automotive"):
         raise RuntimeError(f"unknown corpus: {corpus}")
     if items < 0:
         raise RuntimeError("--items must be zero or greater")
     seed = str(seed)
-    chosen, n_sources = _select(read_items(corpus_root), seed, items)
+    chosen, n_sources = _select(read_items(corpus_root, triggers=triggers), seed, items)
     n_rows, sealed_rows = _report(chosen, n_sources, items)
     if n_sources < _MIN_SOURCES or n_rows < items or sealed_rows == 0:
         raise SystemExit(1)
@@ -180,6 +203,7 @@ def build_packet(corpus_root: Path, corpus: str, seed: str, items: int, out: Pat
     _write_csv(destination / "sealed" / "testpoints.csv", sealed)
     manifest = {
         "corpus": corpus,
+        "triggers": list(triggers),
         "file_hashes": _file_hashes(chosen),
         "sealed_ids": [source_id for source_id, _taken, is_sealed in chosen if is_sealed],
         "seed": seed,
@@ -197,8 +221,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--seed", required=True)
     parser.add_argument("--items", type=int, default=40)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument(
+        "--triggers", nargs="+", choices=tuple(_TRIGGERS), default=_DEFAULT_TRIGGERS,
+        help="Eligibility rules (default: modal assignment period table). Modal means shall or must.",
+    )
     args = parser.parse_args(argv)
-    build_packet(args.corpus_root, args.corpus, args.seed, args.items, args.out)
+    build_packet(args.corpus_root, args.corpus, args.seed, args.items, args.out, triggers=args.triggers)
 
 
 if __name__ == "__main__":

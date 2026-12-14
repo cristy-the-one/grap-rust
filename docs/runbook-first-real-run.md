@@ -1,14 +1,12 @@
 # Runbook: the first real run (P-17, then GJ-06)
 
-The owner runs this on their own Windows machine with the real corpus and a local model. Every
-command below has been run end to end on synthetic data: `mcp-server/tests/test_rehearsal.py`
-(DRY-01) builds the graph, generates a specification and judges a recording, using the same
-scripts and flags. This runbook replaces the synthetic files with real ones and the stub model
-with a local one. Nothing else changes.
+Use the [installation steps](../README.md#start-here-for-automotive) and try the
+[offline lamp example](wiki-to-reqif.md) first. The example uses only invented inputs.
+For real runs, use a separate private folder and a model served on this machine.
 
 Commands are PowerShell, run from the root of the grap-rust checkout with its venv active.
 
-**Or run it in one go:** `scripts\first-real-run.ps1` does §1 to §5 and writes the §7 report
+**For a single command**, `scripts\first-real-run.ps1` does §1 to §5 and writes the §7 report
 to `<run>\report.md`. Before anything runs, it refuses a run folder inside a git repository, a
 model server that isn't on this machine, a model the server doesn't list, and a run id that
 has already been used. Each step's full output goes to `<run>\logs\`. The report keeps only
@@ -21,6 +19,12 @@ the count and status lines, with their exit codes and durations. `-From generate
 ```
 
 ---
+
+The wrapper creates its own folder. Give it a new run ID. It checks the stub graph
+before local statement extraction and checks the final graph again before generation.
+`-SkipStubBuild` skips the first check if local extraction is needed to supply context.
+Optional inputs are `-Aliases`, `-JUnit` and `-TestSource`. `-KeepRejected` stores a
+failed validation in `<run>\rejected`. Use distinct filenames for copied inputs.
 
 ## 0. Rules for this run
 
@@ -38,17 +42,22 @@ These hold for every step and every file the run produces.
 - **The gold set stays where it is.** It is read from `C:\dev\grap-gold\`. Open sheets are read
   by default. The sealed sheets are read only by `score_gold.py --sealed`, and only once the
   open results are settled (§6).
-- **What you can share** is what the scripts print: step lines, counts, statuses, the verdict
-  counts line and the scorer's aggregates. None of the scripts print requirement text, prompts,
-  replies or signal values. If any of them ever does, stop and report it as a bug.
+- **Share only reviewed aggregates.** Keep the per-requirement preflight lines, case IDs,
+  ID map, alias table, logs, `questions.txt`, `ambiguous.json` and any rejected draft
+  inside the private run folder. The wrapper omits the preflight and case IDs from
+  `report.md`. Review paths and model identifiers before sharing any output.
 
 ---
 
 ## 1. Set up the run folder
 
-One folder per run. `p17-1` is the run id used below; use a new id for every later run.
+For the manual commands below, use one new folder per run. Set `PYTHONUTF8` before
+starting Python on Windows. The offline hashing embedder is sufficient for the examples.
+It does not provide semantic similarity.
 
 ```powershell
+$env:PYTHONUTF8 = "1"
+$env:GRAP_EMBED_BACKEND = "hashing"
 $RUN = "D:\grap-runs\p17-1"
 New-Item -ItemType Directory -Force "$RUN\in", "$RUN\graph-out", "$RUN\ws", "$RUN\spec-out", "$RUN\judge-out" | Out-Null
 ```
@@ -73,22 +82,32 @@ where it is and which model to use:
 ```powershell
 $env:GRAP_LLM_BASE_URL = "http://127.0.0.1:11434/v1"   # your server's /v1 address
 $env:GRAP_LLM_MODEL    = "<model id your server lists>"
+$env:GRAP_LLM_TIMEOUT  = "300"     # seconds per request on a CPU-only machine
+$env:GRAP_LLM_RETRIES  = "0"       # fail quickly while checking this server
 Invoke-RestMethod "$env:GRAP_LLM_BASE_URL/models" | ConvertTo-Json -Depth 4
+python scripts/model_check.py
 ```
 
-The model id you set must appear in that list. The default model is `llama3.1`; if nothing
-serves it, every model step fails with "Is the server running and is model … available?".
+Pick a model ID in that list. The default request timeout is 120 seconds. Retries and
+validation rounds can make total runtime longer. The model check builds the bundled
+brake-light graph offline and times local generation, including validation, in a temporary
+directory. Exit 0 means the model passed that one rehearsal. No minimum model size has
+been established. A failure on this fixture is a reason to check the model, token cap or
+timeout before sending a larger scope. The automotive commands accept only local HTTP(S)
+endpoints on `localhost`, `127.0.0.1` or `::1` and disable proxies and redirects.
 
 ---
 
 ## 3. Build the graph
 
-Build it twice, once with the stub and once with the local model. The comparison is the first
-finding of the run.
+Start with a stub build. It uses extracted statement spans and identifier rules offline.
+Check the scope before starting local extraction.
 
 ```powershell
 python scripts/build_automotive_graph.py --reqif "$RUN\in\<spec>.reqif" --dbc "$RUN\in\<bus>.dbc" `
     --release <release> --out "$RUN\graph-stub"
+python scripts/generate_test_spec.py --preflight --graph "$RUN\graph-stub" --scope-ids REQ-A,REQ-B,REQ-C
+if ($LASTEXITCODE) { throw "Check requirement links before calling the model" }
 python scripts/build_automotive_graph.py --reqif "$RUN\in\<spec>.reqif" --dbc "$RUN\in\<bus>.dbc" `
     --release <release> --out "$RUN\graph-out" --provider local
 ```
@@ -99,15 +118,45 @@ python scripts/build_automotive_graph.py --reqif "$RUN\in\<spec>.reqif" --dbc "$
 - A failing step stops the build and names itself (`step N (name) failed: …`).
   `structural_missing` above zero stops it at step 7.
 
-**What to write down from each build:** the `step 4 (statements)` and `step 5 (mentions)`
-lines.
+Compare the step 4 and 5 counts, the step 6 linking summary and `questions.txt` from the
+two builds. Here is how to diagnose missing context.
 
-**Why it matters.** A requirement reaches a signal only through a mention that matches the
-signal's DBC id, `<Message>.<Signal>`, exactly (case-sensitive), or the last `/` segment of an
-id. The stub marks no statements of its own. If your requirements name signals in prose ("the
-brake pedal") rather than by id, `mentions_written` will be low, the context for those
-requirements will hold no signals, and generation will fail with invented-name issues. That
-failure is the truth about the corpus, not something to work around. Record it.
+- A DBC signal can be written as `Message.Signal` or by its bare name when unique across
+  all loaded sources. The matcher folds case, recognizes underscore and camel-case
+  boundaries, and preserves the original text. It also recognizes hexadecimal frame IDs
+  such as `0x120`. A decimal timing value is never treated as a frame ID.
+- `ambiguous.json` lists item IDs, character offsets and the competing graph keys. A new
+  bus can invalidate an earlier automatic link. A rebuild preserves human decisions on
+  unchanged mentions. Supply the entire bus set on each build.
+- `bus.dbc` and `bus.reqif` use their filenames as source IDs when loaded together.
+  A unique stem stays unchanged. Two inputs with the same filename still need distinct
+  names. If a source ID changes, start a new graph folder and review links again.
+- For a known hardware mapping, pass `--aliases "$RUN\in\names.csv"` to both builds.
+  The CSV has the header `alias,entity_id`. For example, `FAULT_N,LMP_STATUS.LampFault`
+  is valid only if that pin names the same quantity. The alias is one identifier.
+  A target must be an exact unique native ID or full graph key. Conflicting spellings
+  stay ambiguous. An alias cannot express inversion, unit conversion or a timing rule.
+
+### Informal requirements and test evidence
+
+The ReqIF reader keeps unrecognized types and explicit information as searchable elements.
+Use `IsRequirement` or `Object Type` to disambiguate a generic export. For the Sheet 4
+review packet, `make_testpoint_packet.py` tags each input with a `normative` flag.
+The default triggers are `modal` (whole words `shall` or `must` regardless of case),
+`assignment` (`Short press = flash`), `period` (`every 100 ms`) and `table` (table objects or
+column-value rows). Use `--triggers modal` for a narrow sample or add `should` to the
+chosen list. An explicit `Normative` flag takes precedence on eligible objects. The manifest
+records the selected rules. These sampling rules leave the source text and graph intact.
+
+For question 7, pass `--junit report.xml` from the same revision and optionally repeat
+`--test-source test.c`. A case may end in `[Verifies: REQ-1]`, have a `Verifies` property
+in the JUnit XML, or match a source comment exactly. For example, use
+`// Test: sleep_entry Verifies: REQ-1, REQ-2`. A `// Verifies: REQ-1` comment immediately
+above a simple `void test_name(...)` declaration also works. Only unique case names,
+unambiguous requirement IDs and passing results create `verifies` edges. Failed, skipped
+or duplicate cases leave the gap open. A JUnit report is a single snapshot. Grap does
+not run the tests or prove that the tags reflect the assertions.
+[Try the CTest example](wiki-to-reqif.md#check-a-c-host-test).
 
 From here on, `graph-out` (the local build) is the graph used.
 
@@ -123,10 +172,15 @@ python scripts/generate_test_spec.py --graph "$RUN\graph-out" --workspace "$RUN\
 - `--scope-ids` takes requirement ids (the ReqIF identifiers) or Requirement node keys,
   separated by commas. An id that matches no requirement is an error and nothing runs.
 - **Success** prints `p17-1 <path to specification.json>` and exits 0.
-- **Failure** prints `<status> n_issues=<n>` and exits 1. No `specification.json` is written,
-  and the rejected last draft is not written to disk either. The issues are recorded as
-  `procedure_check_failed` events on the run in `$RUN\ws`. Note the status and the count;
-  they are the result.
+- Local generation checks context before opening the workspace or calling the model.
+  Empty, unknown or unreachable scopes exit 1. `--preflight` runs just this check on
+  either graph. A nonzero count can include frames and other entities. Check the actual
+  signals in question 2. Stub replies can still replay isolated validation fixtures.
+- A failed validation prints the status and the number of issues on the last round.
+  No specification or testpoints are emitted. To inspect the failed checks by case,
+  add `--keep-rejected "$RUN\rejected"` with a **new** directory. It saves the final
+  parsed draft and that round's issues together in `rejected.json`. Treat this as
+  private diagnostic material. Invalid JSON has no parsed draft to retain.
 
 Repeat with a new `--run-id` for each scope you try. Runs can share the workspace.
 
@@ -201,38 +255,10 @@ Paste these into the chat. They contain no corpus content.
 
 ---
 
-## Card RUN-03: write the testpoints document from a run
+## Reading the generated testpoints
 
-**[S].** Plain Python. No change to a validator, the resolver, `procedure_context.py` or any
-fixture.
-
-`scripts/generate_test_spec.py`: when the recorded status is `ok`, also write
-`<out>/testpoints.json` next to `specification.json`.
-
-- `needs` comes from `as_testpoints(projection, context)`, where `context` is the
-  `fetch_context` output for the run's selected requirements. Use the same requirements the
-  run used, not a second selection that could differ.
-- Each row also gets six text fields, taken from the cases in the last draft whose `verifies`
-  contains that requirement's id:
-  - `preconditions`, `stimulus`, `expected_observable_result` and `pass_criterion` come from
-    the `positive` cases: each field's distinct non-empty values, in case order, joined with
-    `" | "`.
-  - `variants` is the distinct non-empty `variant` values across all of those cases, joined
-    with `" | "`.
-  - `negative_cases` is the `stimulus` of each `negative` case, joined with `" | "`.
-  - A field with no values is `""`.
-- No `testable` field. The scorer then prints that figure as `n/a`, which is correct, since
-  nothing produces it.
-- The file is `json.dumps(obj, indent=2, ensure_ascii=False)` plus a newline. Print
-  `format_summary(document)` after the existing success line. Print no row.
-
-Tests (red first, each shown failing before it passes):
-
-1. The rehearsal (`test_rehearsal.py`): `testpoints.json` exists, and the row for
-   `REQ-BRK-001` has `needs` containing `BrakeCmd.BrakePedal` and `Lamps.BrakeLamp`, and
-   `stimulus` equal to `"the pedal is pressed"`.
-2. `score_gold.py --gold <tmp folder with a one-row testpoints.csv> --system <that file>`
-   exits 0 and prints `testpoints_needs_recall`.
-3. When the status is not `ok`, `testpoints.json` is not written.
-
-Then change §6 of `docs/runbook-first-real-run.md`: remove the "Not runnable yet" note.
+Each successful run writes `testpoints.json` beside `specification.json`. The `needs`
+field contains the native IDs fetched for that requirement. The positive cases supply
+the preconditions, stimulus, expected result and pass criterion. Distinct variants and
+negative stimuli are joined in case order. The packet leaves the human testability
+judgment open, so the scorer reports that figure as `n/a`.

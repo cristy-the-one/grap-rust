@@ -187,15 +187,18 @@ class ResolutionTables:
 
     def replace_item_mentions(
         self, source_id: str, item_id: str, mentions: Sequence[Mention],
+        *, preserve_unchanged: bool = False,
     ) -> list[int]:
-        """Replace every mention of one item. This is the re-extraction path."""
+        """Replace one item's rows, optionally retaining identical mentions and reviews."""
         source_id = _required_text(source_id, "source_id")
         item_id = _required_text(item_id, "item_id")
         prepared = [
             _prepare_mention(mention, source_id, item_id)
             for mention in _rows(mentions, "mentions")
         ]
-        return self._write_mentions(prepared, delete_item=(source_id, item_id))
+        return self._write_mentions(
+            prepared, delete_item=(source_id, item_id), preserve_unchanged=preserve_unchanged,
+        )
 
     def mention(self, mention_id: int) -> Mention | None:
         row = self.conn.execute(
@@ -390,19 +393,33 @@ class ResolutionTables:
 
     def _write_mentions(
         self, mentions: Sequence[Mention], delete_item: tuple[str, str] | None,
+        *, preserve_unchanged: bool = False,
     ) -> list[int]:
         c = self.conn
         try:
             c.execute("BEGIN IMMEDIATE")
+            retained = {}
             if delete_item is not None:
                 self._replacing_mentions = True
-                c.execute(
-                    "DELETE FROM mentions WHERE source_id = ? AND item_id = ?",
-                    delete_item,
-                )
+                if preserve_unchanged:
+                    desired = set(mentions)
+                    for old in self.mentions_for_item(*delete_item):
+                        signature = _prepare_mention(old)
+                        if signature in desired:
+                            retained[signature] = old.mention_id
+                            desired.remove(signature)
+                        else:
+                            c.execute("DELETE FROM mentions WHERE mention_id = ?", (old.mention_id,))
+                else:
+                    c.execute(
+                        "DELETE FROM mentions WHERE source_id = ? AND item_id = ?", delete_item,
+                    )
                 self._replacing_mentions = False
             ids: list[int] = []
             for mention in mentions:
+                if mention in retained:
+                    ids.append(retained.pop(mention))
+                    continue
                 cursor = c.execute(
                     """
                     INSERT INTO mentions (

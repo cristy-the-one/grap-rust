@@ -16,6 +16,7 @@ import os
 import time
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Callable, Iterator, List, Optional, Protocol, runtime_checkable
 
@@ -162,6 +163,9 @@ class OpenAICompatProvider:
         except ValueError:
             self.retry_backoff = 2.0
 
+    def _open(self, request):
+        return urllib.request.urlopen(request, timeout=self.timeout)
+
     def with_json_schema(self, schema: dict) -> OpenAICompatProvider:
         """A request-scoped configuration; the shared provider remains unchanged."""
         configured = copy.copy(self)
@@ -210,7 +214,7 @@ class OpenAICompatProvider:
         for attempt in range(self.retries + 1):
             req = urllib.request.Request(url, data=data, headers=headers, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with self._open(req) as resp:
                     body = json.loads(resp.read().decode("utf-8"))
                 choice = body["choices"][0]
                 _check_finish_reason(choice)
@@ -252,7 +256,7 @@ class OpenAICompatProvider:
         req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                      headers=headers, method="POST")
         try:
-            resp = urllib.request.urlopen(req, timeout=self.timeout)
+            resp = self._open(req)
         except (urllib.error.URLError, OSError) as exc:
             raise RuntimeError(
                 f"LLM stream to {url} failed: {exc}. Is the server (e.g. Ollama) "
@@ -285,6 +289,37 @@ class OpenAICompatProvider:
                 raise RuntimeError("LLM stream ended without a completion marker; extraction is incomplete.")
         finally:
             resp.close()
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class LocalModelError(ValueError):
+    """The configured model endpoint is not a local HTTP server."""
+
+
+class LoopbackProvider(OpenAICompatProvider):
+    """A local-only completion provider for the automotive runbook.
+
+    Never send prompts through an environment proxy or follow a redirect.
+    """
+
+    def __init__(self):
+        super().__init__()
+        try:
+            url = urllib.parse.urlsplit(self.base_url)
+            if (url.scheme not in {"http", "https"} or url.username is not None
+                    or url.hostname not in {"localhost", "127.0.0.1", "::1"}
+                    or url.query or url.fragment or url.port == 0):
+                raise ValueError
+        except ValueError as exc:
+            raise LocalModelError("GRAP_LLM_BASE_URL must use a loopback HTTP endpoint") from exc
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+    def _open(self, request):
+        return self._opener.open(request, timeout=self.timeout)
 
 
 def list_models(base_url: Optional[str] = None, api_key: Optional[str] = None,

@@ -6,6 +6,28 @@ Search for a passage, follow typed relationships in either direction and inspect
 the evidence behind each hit. The same Rust engine handles local and sharded
 graphs, including paths that cross shards.
 
+## Start here for automotive
+
+[Run the lamp example](docs/wiki-to-reqif.md) to turn a wiki page into ReqIF, link its
+requirements to a DBC and check coverage against a CTest report. You can do all three
+offline. The [first real run](docs/runbook-first-real-run.md) covers private inputs,
+local model qualification and test generation.
+
+In a Python 3.11+ virtual environment with Rust installed, run these from the checkout.
+
+```powershell
+python -m pip install maturin
+maturin develop --manifest-path crates/pygrap/Cargo.toml --release
+python -m pip install -r scripts/requirements.txt
+python -m pip install --no-deps -e mcp-server
+```
+
+`pygrap` comes from this checkout. For parallel tests, install `pytest` and
+`pytest-xdist`, then run `python -m pytest mcp-server/tests -q -n auto`.
+Use `-n 4` on a machine with limited RAM.
+
+## Choose a workflow
+
 Start with the [Rust quick start](#quick-start) or [Python bindings](#python-bindings-pygrap)
 to embed the graph. For an engineering question, choose the evidence you have.
 
