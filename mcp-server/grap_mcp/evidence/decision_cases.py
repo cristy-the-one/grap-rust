@@ -130,7 +130,18 @@ def _answer(value, settings, *, measured=False):
         raise ValueError("use distinct declared outcomes for each answer")
 
 
-def validate(spec, evidence):
+def validate_reading(row, settings=None):
+    if not isinstance(row, dict) or set(row) != {"case", "answer", "source"}:
+        raise ValueError("each observation needs case, answer and source")
+    _name(row["case"])
+    _text(row["source"], "source", 1024)
+    if settings:
+        _answer(row["answer"], settings, measured=True)
+    elif row["answer"] is not None:
+        _text(row["answer"], "observed answer")
+
+
+def validate(spec, evidence, *, before_expansion=False):
     if not isinstance(spec, dict) or set(spec) - {"question", "cases", "models", "checks", "uncertainty"}:
         raise ValueError("invalid decision specification")
     _text(spec.get("question"), "question", 1024)
@@ -159,17 +170,10 @@ def validate(spec, evidence):
     if len(evidence) > MAX_SAMPLES:
         raise ValueError(f"provide at most {MAX_SAMPLES} observations")
     for row in evidence:
-        if not isinstance(row, dict) or set(row) != {"case", "answer", "source"}:
-            raise ValueError("each observation needs case, answer and source")
-        _name(row["case"])
+        validate_reading(row, spec.get("uncertainty"))
         if row["case"] not in cases:
             raise ValueError(f'unknown case {row["case"]}')
-        _text(row["source"], "source", 1024)
-        if uncertain:
-            _answer(row["answer"], spec["uncertainty"], measured=True)
-        elif row["answer"] is not None:
-            _text(row["answer"], "observed answer")
     pairs = list(_pairs(spec, cases))
-    if not pairs:
+    if not pairs and not (before_expansion and "checks" not in spec):
         raise ValueError("no single input change to examine")
     return pairs

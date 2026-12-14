@@ -7,7 +7,8 @@ from .discovery_review import _rule
 from .review import _STYLE
 
 
-_PURPOSE = {"challenge": "Challenge the rule", "distinguish": "Separate alternatives", "verify": "Verify directly"}
+_PURPOSE = {"challenge": "Challenge the rule", "distinguish": "Separate alternatives",
+            "verify": "Verify directly", "locate": "Locate a change"}
 _STYLE_EXTRA = """
 .stats{display:grid;grid-template-columns:repeat(4,1fr)}
 header,section,.stats div{overflow-wrap:anywhere}
@@ -21,14 +22,62 @@ header,section,.stats div{overflow-wrap:anywhere}
 def summary(report):
     lines = [report["question"], f'Investigation  {report["state"]}  {report["spent"]}/{report["budget"]} spent']
     for i, row in enumerate(report["history"], 1):
-        lines.append(f'  {i}. G{row["generation"]}  {row["purpose"]}  {row["case"]}  '
+        lines.append(f'  {i}. G{row["generation"]}  {row["purpose"]}  {_name(row)}  '
                      f'{row["reading"]["answer"]}  cost {row["cost"]}')
     choice = report["next"]
     if "request" in choice:
-        lines.append(f'  Next  {choice["case"]}  {choice["purpose"]}  cost {choice["cost"]}')
+        lines.append(f'  Next  {_name(choice)}  {choice["purpose"]}  cost {choice["cost"]}')
     else:
         lines.append("  " + choice["reason"])
+    for edge in report.get("invention", {}).get("boundaries", []):
+        if "low" in edge:
+            low, high = edge["low"], edge["high"]
+            lines.append(f'  {edge["field"]}  {low["value"]} ({low["answer"]}) to '
+                         f'{high["value"]} ({high["answer"]})  {edge["state"]}')
     return "\n".join(lines)
+
+
+def _name(row):
+    if "boundary" in row:
+        field = row["boundary"]["field"]
+        return f'{field} = {row["request"]["inputs"][field]}'
+    if "invention" in row:
+        return ", ".join(f"{k} = {v}" for k, v in row["request"]["inputs"].items())
+    return row["case"]
+
+
+def _why(row):
+    if info := row.get("invention"):
+        if info["previously_tied"]:
+            return "Separates rules that agree on all original cases."
+        if info["separated_pairs"]:
+            return f'Disjoint predictions for {info["separated_pairs"]} pairs of alternatives.'
+        return "Tests a fresh combination against the surviving rule."
+    edge = row.get("boundary", {})
+    if "worst_intervals" in edge:
+        return (f'{edge["low"]["value"]} to {edge["high"]["value"]} · A definite answer leaves '
+                f'at most {edge["worst_intervals"]} of {edge["intervals"]} steps.')
+    return ""
+
+
+def _design(report):
+    if not (design := report.get("invention")):
+        return
+    if design["added"] or design["existing"] or design["excluded"] or design["uncovered"]:
+        yield ('<section class="panel"><h2>Input combinations</h2>'
+               f'<p><b>{design["added"]} new</b> · {design["existing"]} already listed · '
+               f'{design["excluded"]} excluded · {design["uncovered"]} without a model prediction</p>'
+               '<p class="muted">New forecasts depend on the input dependencies in the experiment profile.</p></section>')
+    for edge in design.get("boundaries", []):
+        yield f'<section class="panel"><h2>{edge["field"]} · {edge["state"]}</h2>'
+        if "low" in edge:
+            low, high = edge["low"], edge["high"]
+            yield (f'<p><b>{low["value"]}</b> returned <b>{_v(low["answer"])}</b> · '
+                   f'<b>{high["value"]}</b> returned <b>{_v(high["answer"])}</b></p>'
+                   f'<p class="muted">Grid spacing {edge["step"]}. Other changes may occur elsewhere.</p>')
+        else:
+            yield f'<p>Compare {edge["base"]} and {edge["edit"]} directly.</p>'
+        yield '</section>'
 
 
 def _forecasts(row):
@@ -42,18 +91,22 @@ def _next(report):
         if "case" in choice:
             yield f'<p>Measuring <b>{choice["case"]}</b> would cost {choice["cost"]}.</p>'
     else:
-        yield (f'<h2>Measure {choice["case"]} next</h2>'
+        title = "Try this combination next" if "invention" in choice else f'Measure {escape(_name(choice))} next'
+        yield (f'<h2>{title}</h2>'
                f'<p>{_PURPOSE[choice["purpose"]]} · Cost {choice["cost"]}</p>'
                f'<p>{_inputs(choice["request"])}</p>')
-        if "control" in choice:
+        if reason := _why(choice):
+            yield f'<p>{reason}</p>'
+        if "control" in choice and "boundary" not in choice:
             yield f'<p>Start from <b>{choice["control"]}</b> and change only <b>{choice["field"]}</b>.</p>'
         if partial := choice.get("partial"):
             yield (f'<p>The budget cannot guarantee a complete answer. The plan reduces weighted disagreement '
                    f'from {partial["before"]} to at most {partial["worst_remaining"]} under the model.</p>')
         elif "worst_cost" in choice:
             yield f'<p>Worst cost for this stage under the current assumptions · {choice["worst_cost"]}</p>'
-        yield ('<p>Fill a copy of the <a href="record.csv">blind worksheet</a> using a fresh source.</p>'
-               f'<details><summary>Frozen predictions</summary><section>{_forecasts(choice)}</section></details>')
+        yield '<p>Fill a copy of the <a href="record.csv">blind worksheet</a> using a fresh source.</p>'
+        if "boundary" not in choice or choice["forecast"]:
+            yield f'<details><summary>Frozen predictions</summary><section>{_forecasts(choice)}</section></details>'
     if report["generations"]:
         yield ('<p class="gap">The original model set conflicts with the evidence. '
                'Each revision uses only the readings available when it was proposed.</p>')
@@ -69,9 +122,12 @@ def _history(report):
         row = step["reading"]
         refuted = step["forecast"] and not step["survivors"]
         remaining = "All ruled out" if refuted else _join(step["survivors"])
-        control = f'<small>Vary {step["field"]} from {step["control"]}</small>' if "control" in step else ""
+        reason = _why(step)
+        control = f'<small>{reason}</small>' if reason else ""
+        if "control" in step and "boundary" not in step:
+            control += f'<small>Vary {step["field"]} from {step["control"]}</small>'
         yield (f'<tr class="{"refuted" if refuted else ""}"><th>{i}<small>G{step["generation"]}</small></th>'
-               f'<td><b>{step["case"]}</b><small>{_PURPOSE[step["purpose"]]}</small>{control}</td>'
+               f'<td><b>{escape(_name(step))}</b><small>{_PURPOSE[step["purpose"]]}</small>{control}</td>'
                f'<td class="forecast">{_forecasts(step)}</td><td>{_v(row["answer"])}'
                f'<small>{escape(row["source"])}</small></td><td>{remaining}</td><td>{step["cost"]}</td></tr>')
     yield '</tbody></table></div></section>'
@@ -106,7 +162,7 @@ def render(report, journal):
         f'<title>Investigation</title><style>{_STYLE}{_CSS}{_STYLE_EXTRA}</style><main><header>'
         f'<div class="kicker">Grap · Investigation · {report["state"].upper()}</div>'
         f'<h1>{escape(report["question"])}</h1></header><div class="stats">{cards}</div>',
-        '<section class="panel focus">', *_next(report), '</section>', *_history(report), *_generations(report),
+        '<section class="panel focus">', *_next(report), '</section>', *_design(report), *_history(report), *_generations(report),
         f'<section class="panel"><h2>Decision checks</h2>{comparisons}</section>',
         f'<details><summary>Initial evidence · {len(journal["initial"])} readings</summary><section>{initial}</section></details>',
         '<p class="muted">Showing up to 32 checks and 32 initial readings. A fit alone cannot establish cause.</p>'

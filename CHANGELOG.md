@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Engineering analysis
 
+- [Invent experiments](docs/experiment-invention.md) from declared input domains, test competing explanations on new combinations and locate changes between measured points on an integer grid.
 - [Run an investigation across multiple rounds](docs/autonomous-investigation.md). Select affordable experiments, challenge revised explanations with fresh observations and replay the decisions from a saved journal.
 - [Trace search results](docs/retrieval.md) across local and sharded graphs in Rust, Python, the CLI and MCP. Search [Crab Cage failures](docs/crab-cage-memory.md) by recorded input or response and export recurring counterexamples.
 - [Check execution evidence](docs/evidence.md) against requirements, replay [timed](docs/temporal.md) and [concurrent](docs/causal.md) events, and [instrument Rust code](docs/instrumentation.md) to fill gaps.

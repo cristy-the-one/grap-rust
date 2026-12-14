@@ -1,0 +1,2 @@
+{"question": "What sends a parcel to manual inspection?", "inputs": {"width_mm": 400, "chilled": true, "station": "west"}, "answer": "manual", "source": "Trial 2"}
+{"question": "What sends a parcel to manual inspection?", "inputs": {"width_mm": 401, "chilled": false, "station": "west"}, "answer": "manual", "source": "Trial 1"}

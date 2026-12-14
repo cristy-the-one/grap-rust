@@ -1,0 +1,17 @@
+{
+  "question": "At what age does a cache lookup change?",
+  "cases": {
+    "start": {
+      "inputs": {
+        "tier": "local",
+        "age_ms": 0
+      }
+    },
+    "end": {
+      "inputs": {
+        "tier": "local",
+        "age_ms": 64
+      }
+    }
+  }
+}

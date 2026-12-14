@@ -1,0 +1,10 @@
+{
+  "boundaries": [
+    {
+      "base": "start",
+      "edit": "end",
+      "step": 1,
+      "cost": 1
+    }
+  ]
+}

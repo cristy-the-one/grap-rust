@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import decision_cases, decision_files, investigation, investigation_review, recordings, report_files
+from .invention import identity
 
 
 def _json(obj):
@@ -30,41 +31,75 @@ def _readings(reader, spec, paths, request=None):
     return rows
 
 
-def start(path, observations, budget):
+def start(path, observations, budget, *, invent=None):
     reader = recordings.CaptureFiles()
     spec = json.loads(_load(reader, path).decode("utf-8-sig"), object_pairs_hook=recordings._unique)
-    decision_cases.validate(spec, [])
-    return investigation.Session(spec, _readings(reader, spec, observations), budget=budget)
+    design = None
+    if invent is not None:
+        design = json.loads(_load(reader, invent).decode("utf-8-sig"), object_pairs_hook=recordings._unique)
+        if not isinstance(design, dict):
+            raise ValueError("the experiment profile must be an object")
+    decision_cases.validate(spec, [], before_expansion=design is not None and "vary" in design)
+    return investigation.Session(spec, _readings(reader, spec, observations), budget=budget, invent=design)
+
+
+def _supplied(raw, path, spec):
+    if Path(path).suffix.lower() != ".jsonl":
+        for row, _ in decision_files.observations(raw, spec):
+            yield spec["cases"][row["case"]]["inputs"], row
+        return
+    fields = next(iter(spec["cases"].values()))["inputs"].keys()
+    for i, line in recordings._lines(raw):
+        row = json.loads(line, object_pairs_hook=recordings._unique)
+        if (not isinstance(row, dict) or set(row) != {"question", "inputs", "answer", "source"}
+                or row["question"] != spec["question"] or not isinstance(row["inputs"], dict)
+                or row["inputs"].keys() != fields):
+            raise ValueError(f"line {i} must match the question and name every input")
+        yield row["inputs"], row
+
+
+def _inventory(reader, spec, supply):
+    """Key by the exact typed input, including for probes that have no case ID yet."""
+    if len(supply) > 64:
+        raise ValueError("use at most 64 supply files")
+    inventory = defaultdict(deque)
+    count = 0
+    for path in supply:
+        raw = _load(reader, path)
+        for inputs, row in _supplied(raw, path, spec):
+            inventory[identity(inputs)].append((row["answer"], row["source"]))
+            count += 1
+            if count > decision_cases.MAX_SAMPLES:
+                raise ValueError("too many supplied observations")
+    return inventory
 
 
 def continue_study(session, *, reply=None, supply=()):
     """Expose one requested reading at a time. Never use acquisition inventory to pick tests."""
     reader = recordings.CaptureFiles()
-    log = session.journal()
-    spec = log["spec"]
     if reply:
         request = session.request
         if not request:
             raise ValueError("no outstanding request")
-        rows = _readings(reader, spec, [reply], request)
+        rows = _readings(reader, session.catalog(), [reply], request)
         if len(rows) != 1:
             raise ValueError("return one completed reading for the requested case")
         session.submit(request["id"], rows[0])
     if not supply:
         return
-    inventory = defaultdict(deque)
-    for row in _readings(reader, spec, supply):
-        inventory[row["case"]].append(row)
+    inventory = _inventory(reader, session.catalog(), supply)
     consumed = [event["reading"] for event in session.journal()["events"] if "reading" in event]
     sources = {r["source"]: r for r in consumed}
 
     def acquire(request):
-        queue = inventory[request["case"]]
+        queue = inventory[identity(request["inputs"])]
         while queue:
-            row = queue.popleft()
-            if sources.get(row["source"]) == row:
-                continue  # The same acquisition file may be supplied again on resume.
-            sources[row["source"]] = row
+            answer, source = queue.popleft()
+            row = dict(case=request["case"], answer=answer, source=source)
+            if isinstance(source, str):
+                if sources.get(source) == row:
+                    continue  # The same acquisition file may be supplied again on resume.
+                sources[source] = row
             return row
 
     session.run(acquire)
@@ -79,7 +114,7 @@ def _artifacts(session):
     yield "report.json", _json(report)
     yield "review.html", investigation_review.render(report, journal).encode()
     if request := session.request:
-        yield "record.csv", decision_files.worksheet(journal, request=request).encode()
+        yield "record.csv", decision_files.worksheet(dict(spec=session.catalog()), request=request).encode()
 
 
 def resume(folder):

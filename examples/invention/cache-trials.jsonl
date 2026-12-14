@@ -1,0 +1,6 @@
+{"question": "At what age does a cache lookup change?", "inputs": {"tier": "local", "age_ms": 43}, "answer": "miss", "source": "Trial 6"}
+{"question": "At what age does a cache lookup change?", "inputs": {"tier": "local", "age_ms": 42}, "answer": "hit", "source": "Trial 5"}
+{"question": "At what age does a cache lookup change?", "inputs": {"tier": "local", "age_ms": 44}, "answer": "miss", "source": "Trial 4"}
+{"question": "At what age does a cache lookup change?", "inputs": {"tier": "local", "age_ms": 40}, "answer": "hit", "source": "Trial 3"}
+{"question": "At what age does a cache lookup change?", "inputs": {"tier": "local", "age_ms": 48}, "answer": "miss", "source": "Trial 2"}
+{"question": "At what age does a cache lookup change?", "inputs": {"tier": "local", "age_ms": 32}, "answer": "hit", "source": "Trial 1"}

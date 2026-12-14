@@ -12,6 +12,10 @@ It commits to a case and a forecast before asking for a reading. A new
 observation can eliminate an explanation, trigger another search or settle
 a requirement. Every round has a receipt in a replayable journal.
 
+When the listed cases leave two explanations tied, use
+[`--invent`](experiment-invention.md) to let Grap design a new
+combination or narrow an interval with different measured answers.
+
 ## Run five experiments
 
 Use Python 3.11 or newer from the repository root. The examples are
@@ -65,9 +69,10 @@ An uncertain question also accepts a JSON list or interval in `possible`.
 Keep the saved snapshot intact. Even another measurement of the same
 case receives a different request ID.
 
-- `--observations` supplies existing evidence on a new study. Each
-  `--supply` file uses the usual [decision CSV](decision-checks.md).
-  The reader checks the file format and input hashes. Only requested
+- `--observations` supplies existing evidence on a new study.
+  `--supply` accepts a [decision CSV](decision-checks.md) with input
+  hashes or [JSON Lines](experiment-invention.md#supply-measurements)
+  with the question and complete inputs. Only requested
   readings enter the investigation. File and row order break ties
   between readings of the same case.
 - A missing requested reading pauses the session for free. A reading
@@ -153,7 +158,7 @@ hardware and services.
 
 ## Evidence and limits
 
-- `journal.json` stores the question, initial evidence, budget and
+- `journal.json` stores the question, optional experiment profile, initial evidence, budget and
   accepted events. `--check` rebuilds the choices from each prefix and
   checks the journal, `report.json`, offline review and any pending
   worksheet byte for byte. It reads no file paths from the journal.

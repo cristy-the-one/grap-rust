@@ -63,29 +63,42 @@ def _choose(spec, assessment, generation, challenges, data, live):
     return _direct(cases, assessment["pending"])
 
 
-def _within_budget(cases, assessment, generation, data, live, available):
-    if generation:
-        targets = [[w.model] for w in live]
-    else:
-        targets = [[paired.effect(w.answers[c["base"]], w.answers[c["edit"]]) for c in assessment["checks"]
-                    if c["effect"] in ("unknown", "depends")] for w in live]
+def _experiments(cases, data, live):
     tests = {k: (case.get("cost", 1), [w.answers[k] for w in live])
              for k, case in cases.items() if case.get("cost", 1) is not None}
     remaining = [data.limit - w.cost if data else 0 for w in live]
     labels = data.labels if data else sorted({a for _, answers in tests.values() for a in answers})
-    plan = decision_plan.affordable(targets, tests, remaining, labels, available)
+    return tests, remaining, labels
+
+
+def _within_budget(cases, assessment, generation, data, live, available, targets):
+    if generation:
+        targets = [[w.model] for w in live]
+    elif targets is None:
+        targets = [[paired.effect(w.answers[c["base"]], w.answers[c["edit"]]) for c in assessment["checks"]
+                    if c["effect"] in ("unknown", "depends")] for w in live]
+    plan = decision_plan.affordable(targets, *_experiments(cases, data, live), available)
     if plan["state"] == "partial":
         return dict(case=plan["case"], purpose="distinguish", partial=plan["partial"])
     return plan
 
 
-def next_step(spec, assessment, generation, challenges, available):
+def next_step(spec, assessment, generation, challenges, available, invented=()):
+    """Keep the live predictions available if a boundary search needs a listed point."""
     data, live = _population(spec, assessment, generation)
     choice = _choose(spec, assessment, generation, challenges, data, live)
     cases = spec["cases"]
+    # Once the original checks agree, distinguish only genuinely different
+    # predictions over the new domain. Equivalent names need no experiment.
+    targets = None
+    if invented and not generation and choice.get("state") == "resolved" and len(live) > 1:
+        targets = [tuple(w.answers[k] for k in invented) for w in live]
+        if len(set(targets)) > 1:
+            plan = decision_plan.solve_noisy(targets, *_experiments(cases, data, live))
+            choice = _pick(plan, "distinguish")
     if choice.get("purpose") == "distinguish" and (choice.get("state") == "inseparable"
                                                   or choice.get("worst_cost", 0) > available):
-        choice = _within_budget(cases, assessment, generation, data, live, available)
+        choice = _within_budget(cases, assessment, generation, data, live, available, targets)
     # A pending direct check can still be worthwhile when a diagnostic is too expensive.
     if assessment["pending"] and (choice.get("state") in ("budget", "inseparable")
                                   or "case" in choice and cases[choice["case"]].get("cost", 1) > available):
@@ -93,11 +106,15 @@ def next_step(spec, assessment, generation, challenges, available):
         if "case" in direct and cases[direct["case"]].get("cost", 1) <= available:
             choice = direct
     if "case" not in choice:
-        return choice
+        return choice, live
     key = choice["case"]
     cost = cases[key].get("cost", 1)
     if cost > available:
-        return dict(state="budget", reason="The next test exceeds the remaining budget.", case=key, cost=cost)
+        return dict(state="budget", reason="The next test exceeds the remaining budget.", case=key, cost=cost), live
+    return dict(choice, state="waiting", cost=cost), live
+
+
+def forecast(live, key):
     forecasts = {}
     for w in live:
         if w.model is None:
@@ -105,4 +122,4 @@ def next_step(spec, assessment, generation, challenges, available):
         answers = forecasts.setdefault(w.model, [])
         if w.answers[key] not in answers:
             answers.append(w.answers[key])
-    return dict(choice, state="waiting", cost=cost, forecast=forecasts)
+    return forecasts

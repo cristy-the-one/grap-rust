@@ -16,11 +16,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("question", type=Path, nargs="?", help="decision question JSON for a new study")
     parser.add_argument("--budget", type=int, help="maximum additional measurement cost")
+    parser.add_argument("--invent", type=Path, help="input domains, model projections and integer boundary searches")
     parser.add_argument("--observations", type=Path, action="append", default=[], help="already known CSV, repeatable")
     parser.add_argument("--resume", type=Path, help="replay a previous snapshot before continuing")
     parser.add_argument("--add-budget", type=int, help="extend a stopped budget on resume")
     parser.add_argument("--reply", type=Path, help="filled copy of the pending record.csv")
-    parser.add_argument("--supply", type=Path, action="append", default=[], help="CSV of available readings, repeatable")
+    parser.add_argument("--supply", type=Path, action="append", default=[], help="CSV or input-keyed JSONL readings, repeatable")
     parser.add_argument("--graph", action="store_true", help="export a native evidence graph alongside the journal")
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("--out", type=Path, help="publish a fresh snapshot")
@@ -28,8 +29,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.check or args.resume:
-            if args.question or args.observations or args.budget is not None:
-                parser.error("initial inputs and --budget apply only to new investigations")
+            if args.question or args.observations or args.budget is not None or args.invent:
+                parser.error("initial inputs, --invent and --budget apply only to new investigations")
             if args.check and (args.graph or args.resume or args.reply or args.supply or args.add_budget is not None):
                 parser.error("--check takes only the saved directory")
             session = files.resume(args.check or args.resume)
@@ -40,7 +41,7 @@ def main(argv=None):
                 parser.error("a new investigation needs a question and --budget")
             if args.reply or args.add_budget is not None:
                 parser.error("--reply and --add-budget require --resume")
-            session = files.start(args.question, args.observations, args.budget)
+            session = files.start(args.question, args.observations, args.budget, invent=args.invent)
         if args.check:
             print("Reproduced the investigation from its journal.")
         else:

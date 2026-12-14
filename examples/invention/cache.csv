@@ -1,0 +1,3 @@
+case,input_sha256,answer,source
+start,cfdd7771adf07b1f532ef991e112463da3c29490fb7b151016c7dc045a07ceca,hit,Fresh lookup
+end,d4d36fb4892b85b64312efc235513d3e3ed174e7f3a9e07fb8dd20a86f848a02,miss,Old lookup

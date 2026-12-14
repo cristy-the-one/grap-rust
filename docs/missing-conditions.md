@@ -206,7 +206,9 @@ the proposal under exact readings.
   Grap can suggest changing one input on an observed case to break
   that correlation. Confirm the combination is feasible and check the
   required baseline prediction before adding the case. This suggestion
-  has no assumed cost and contributes no evidence.
+  has no assumed cost and contributes no evidence. With explicit costs
+  and model dependencies, the [investigation runner](experiment-invention.md)
+  can generate these combinations and ask for fresh measurements.
 - A search considers at most 64 distinct labels for exact questions,
   64 tied prediction tables and 1,024 tied rules. It has a default budget
   of 250,000 work units for predicates, candidate checks and scoring.
