@@ -1,0 +1,12 @@
+{
+  "deadline_us": 125000,
+  "scenarios": {
+    "sample_350us": {"sample": {"period_us": 350}},
+    "process_10ms": {"process": {"period_us": 10000}},
+    "publish_25ms": {"publish": {"period_us": 25000}},
+    "no_loss": {"publish": {"delivery": {"kind": "latest"}}},
+    "publish_and_render": {"publish": {"period_us": 25000}, "render": {"period_us": 50000}},
+    "no_loss_render_50ms": {"publish": {"delivery": {"kind": "latest"}}, "render": {"period_us": 50000}},
+    "no_loss_render_20ms": {"publish": {"delivery": {"kind": "latest"}}, "render": {"period_us": 20000, "phase_us": 5000}}
+  }
+}

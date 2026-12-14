@@ -125,6 +125,8 @@ and check whether an early reading can distinguish them.
 Add [`--what-if`](what-if.md) to compare proposed clock, delivery and route
 changes on the surviving chains. The original measurements and planned
 experiments stay unchanged.
+Use [`--resources`](resource-scheduling.md) to check periodic CPU jobs
+and bus frames, either on the fitted chains alone or with `--what-if`.
 The general controller learner above uses explicit input and output pairs.
 
 ## Reproduce and inspect the evidence

@@ -4,7 +4,7 @@ import csv
 from html import escape
 from io import StringIO
 
-from . import chain_change_review, signal_review
+from . import chain_change_review, chain_resource_review, signal_review
 from .chain_format import ms as _number, policy as _policy, span as _span
 from .review import _STYLE
 from .signal_capture import RESPONSE
@@ -110,7 +110,11 @@ def summary(report):
     if report["plan"].get("controls"):
         lines.append("  The worksheet includes steady inputs to cover missing endpoint levels.")
     if "what_if" in report:
+        if "resources" in report:
+            lines.append("  Timing only, before CPU and bus scheduling")
         lines.extend(chain_change_review.summary(report["what_if"]))
+    if "resources" in report:
+        lines.extend(chain_resource_review.summary(report["resources"]))
     return "\n".join(lines).replace("→", "->").replace("–", "-").replace("·", "-")
 
 
@@ -490,6 +494,8 @@ def _page(report):
                'Support needs known low and high readings at the endpoint in each split.</section>')
     if suggestion := _next_reading(report):
         yield f'<p class="meta"><b>Next measurement</b> · {suggestion} <a href="#steps">See predictions</a></p>'
+    if "resources" in report:
+        yield from chain_resource_review.section(report)
     if "what_if" in report:
         yield from chain_change_review.section(report)
     yield from _journey(result)

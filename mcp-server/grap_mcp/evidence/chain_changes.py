@@ -80,7 +80,7 @@ def _window(stages, onset):
     # The first poll reacting to onset uses input sample s. All changes
     # in [onset, s] arrive on that same poll. Intermediate ticks can differ.
     through = chain_timing.ancestry(stages, len(stages) - 1, ticks[-1])[0]
-    return ticks, through
+    return ticks[-1], through
 
 
 def _skips(stages, onset):
@@ -93,15 +93,13 @@ def _skips(stages, onset):
             if hop.get("skipped") in ("lost", "evicted", "rejected")]
 
 
-def paired(before, after, budget):
+def compare_windows(before, after, cycle, repeat, budget):
     """Exact response extrema and signed differences for identical onsets.
 
     Walk the union of response boundaries, including FIFO startup and
     one joint cycle. Within an interval the arrival difference is fixed
     and each latency decreases by one microsecond per microsecond.
     """
-    cycle = lcm(chain_timing.cycle_us(before), chain_timing.cycle_us(after))
-    repeat = max(_periodic_onset(before), _periodic_onset(after))
     stop = repeat + cycle
     if stop > MAX_US:
         return dict(state="limited")
@@ -113,31 +111,43 @@ def paired(before, after, budget):
             return dict(state="limited")
         budget[0] -= 1
         count += 1
-        a, a_end = _window(before, start)
-        b, b_end = _window(after, start)
-        if max(a[-1], b[-1]) > MAX_US:
+        a, a_end = before(start)
+        b, b_end = after(start)
+        if max(a, b) > MAX_US:
             return dict(state="limited")
         end = min(a_end, b_end, stop - 1)
         if end < start:
             raise ValueError("reaction and selected input disagree")
-        diff = b[-1] - a[-1]
-        if b[-1] - start > new[1]:
-            examples["worst"] = dict(onset_us=start, before_ticks=a, after_ticks=b)
+        diff = b - a
+        if b - start > new[1]:
+            examples["worst"] = dict(onset_us=start)
         if diff < min(0, delta[0]) or diff > max(0, delta[1]):
             examples["earlier" if diff < 0 else "later"] = dict(
-                edge_us=[start, end], read_us=[min(a[-1], b[-1]), max(a[-1], b[-1]) - 1],
-                before_us=a[-1], after_us=b[-1])
-        for arrival, bounds in ((a[-1], old), (b[-1], new)):
+                edge_us=[start, end], read_us=[min(a, b), max(a, b) - 1], before_us=a, after_us=b)
+        for arrival, bounds in ((a, old), (b, new)):
             bounds[0] = min(bounds[0], arrival - end)
             bounds[1] = max(bounds[1], arrival - start)
         delta[0], delta[1] = min(delta[0], diff), max(delta[1], diff)
         start = end + 1
+    return dict(state="exact", cycle_us=cycle, repeat_from_us=repeat, intervals=count,
+                before_us=old, after_us=new, delta_us=delta, examples=examples)
+
+
+def paired(before, after, budget):
+    cycle = lcm(chain_timing.cycle_us(before), chain_timing.cycle_us(after))
+    repeat = max(_periodic_onset(before), _periodic_onset(after))
+    result = compare_windows(lambda t: _window(before, t), lambda t: _window(after, t), cycle, repeat, budget)
+    if result["state"] == "limited":
+        return result
+    examples = result["examples"]
+    worst = examples["worst"]
+    at = worst["onset_us"]
+    worst.update(before_ticks=chain_timing.propagate(before, at), after_ticks=chain_timing.propagate(after, at))
     for key in ("earlier", "later"):
         if example := examples.get(key):
             onset = example["edge_us"][0]
             example.update(before_skips=_skips(before, onset), after_skips=_skips(after, onset))
-    return dict(state="exact", cycle_us=cycle, repeat_from_us=repeat, intervals=count,
-                before_us=old, after_us=new, delta_us=delta, examples=examples)
+    return result
 
 
 def _replay(ref, after):

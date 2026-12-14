@@ -53,8 +53,10 @@ use an illustrative deadline of 125 ms.
 **The two shortlisted changes** both remove the modeled loss. Keeping
 the clocks unchanged leaves just 1 µs of margin. Polling every 50 ms
 as well gives 40.001 ms of margin for ten extra invocations per second.
-Grap counts task invocations. CPU time, bus utilization and the cost of
-achieving reliable delivery need separate measurements.
+This comparison counts task invocations. With measured service times and
+traffic, [add a resource profile](resource-scheduling.md) to account for
+CPU execution, frame transmission and contention. A 600 µs display job
+alone can consume that 1 µs margin.
 
 The combined publisher and display change meets the deadline too.
 It misses the shortlist because some inputs now take 50 ms longer.

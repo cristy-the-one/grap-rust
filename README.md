@@ -177,6 +177,11 @@ forever after 45 ms. One reading at 6 ms after reset separates them.
 saves 100 ms on one recorded step and only 10 ms in the worst case.
 Grap checks each surviving chain and gives a test for any slowdown.
 
+**Check CPU and bus contention** with the [resource scheduling guide](docs/resource-scheduling.md).
+A display job misses its deadline at just 4.2% processor load. Moving
+one competing job by 750 µs restores the deadline with the same load.
+Grap traces the interruption and compares seven design changes.
+
 Try the [model that exposed a stale text index](docs/state-machines.md#the-snapshot-failure-in-grap)
 in Grap. A four-event replay showed how a graph containing `beta` could
 return a hit for `alpha` instead.

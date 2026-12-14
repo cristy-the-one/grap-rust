@@ -30,7 +30,8 @@ class SignalMode:
 @cache
 def _signal_modes():
     """Keep each analysis, its review, exports and graph together."""
-    from grap_mcp.evidence import chain_change_review, chain_review, clock_review, memory_review, signal_review, trace_graph
+    from grap_mcp.evidence import chain_change_review, chain_resource_review, chain_review
+    from grap_mcp.evidence import clock_review, memory_review, signal_review, trace_graph
     from grap_mcp.evidence import signal_chain, signal_clock, signal_delays, signal_memory
 
     return {
@@ -42,8 +43,10 @@ def _signal_modes():
         "clock": SignalMode(signal_clock.analyze, clock_review, trace_graph.record_clock,
                             lambda r: r["fit"]["probe"].get("steps"), (("clock-bands.csv", clock_review.bands_csv),)),
         "chain": SignalMode(signal_chain.analyze, chain_review, trace_graph.record_chain,
-                            lambda r: r["plan"]["experiments"], (("task-chains.csv", chain_review.chains_csv),
-                                                                  ("what-if.csv", chain_change_review.export))),
+                            lambda r: r["plan"]["experiments"],
+                            (("task-chains.csv", chain_review.chains_csv),
+                             ("what-if.csv", chain_change_review.export),
+                             ("resources.csv", chain_resource_review.export))),
     }
 
 
@@ -165,6 +168,7 @@ def main(argv=None):
     parser.add_argument("--dbc", type=Path, help="CAN database for asynchronous signal comparisons")
     parser.add_argument("--signals", type=Path, help="predicates and delay_us, memory, clock or chain settings for --dbc")
     parser.add_argument("--what-if", type=Path, help="compare proposed task and link changes on surviving DBC chains")
+    parser.add_argument("--resources", type=Path, help="schedule CPU work and bus traffic on DBC chains and proposals")
     parser.add_argument("--limit", type=int, help="maximum shortlisted controllers (1-8, default 8)")
     parser.add_argument("--depth", type=int, help="maximum events in a proposed experiment (1-8, default 5)")
     output = parser.add_mutually_exclusive_group(required=True)
@@ -176,8 +180,9 @@ def main(argv=None):
         parser.error("--graph needs --out")
     if bool(args.dbc) != bool(args.signals):
         parser.error("use --dbc and --signals together")
-    if args.what_if and not args.dbc:
-        parser.error("--what-if needs a DBC chain profile")
+    chain_option = "--resources" if args.resources else "--what-if" if args.what_if else None
+    if chain_option and not args.dbc:
+        parser.error(f"{chain_option} needs a DBC chain profile")
     if args.dbc and (args.can_map or args.limit is not None or args.depth is not None):
         parser.error("--can-map, --depth and --limit apply only to paired recordings")
     try:
@@ -185,13 +190,16 @@ def main(argv=None):
         if args.dbc:
             from grap_mcp.evidence import signal_capture
             data = signal_capture.read(args.training, args.holdout, args.dbc, args.signals)
-            if args.what_if and "chain" not in data["config"]:
-                parser.error("--what-if needs a DBC chain profile")
+            if chain_option and "chain" not in data["config"]:
+                parser.error(f"{chain_option} needs a DBC chain profile")
             mode = next(spec for key, spec in _signal_modes().items() if key in data["config"])
             report = mode.analyze(data)
             if args.what_if:
                 from grap_mcp.evidence import chain_changes
                 report["what_if"] = chain_changes.read(report, args.what_if)
+            if args.resources:
+                from grap_mcp.evidence import chain_resources
+                report["resources"] = chain_resources.read(report, args.resources)
         else:
             data = recordings.read(args.training, args.holdout, args.can_map)
             report = trace_learning.learn(data, limit=8 if args.limit is None else args.limit,

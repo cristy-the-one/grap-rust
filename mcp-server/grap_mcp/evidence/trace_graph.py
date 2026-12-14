@@ -213,6 +213,8 @@ def record_chain(graph, report):
                 graph.add_edge(trial, sample, 1.0, dict(role="observed_at", value=row["observed"]))
     if "what_if" in report:
         _record_changes(graph, report["what_if"], index, samples, config["input"])
+    if "resources" in report:
+        _record_schedules(graph, report["resources"], index)
     graph.save()
     return index
 
@@ -243,6 +245,29 @@ def _record_changes(graph, study, index, samples, trigger):
                                    dict(role="replays_input", onset_us=str(at),
                                         before_us=str(replay["before_ticks"][-1] - at),
                                         after_us=str(replay["after_ticks"][-1] - at)))
+
+
+def _record_schedules(graph, study, index):
+    """Keep assumed service times and competition distinct from captured signal frames."""
+    nodes = index["schedules"] = {}
+    source = graph.add_node(study["source"]["sha256"], "ResourceProfile") if "source" in study else None
+    for key, row in study["schedules"].items():
+        node = nodes[key] = graph.add_node(key, "ResourceSchedule")
+        if source is not None:
+            graph.add_edge(node, source, 1.0, dict(role="assumes", state=row["state"]))
+        jobs = {name: graph.add_node(f"{key} / {name}", "ScheduledJob") for name in row["jobs"]}
+        for name, job in row["jobs"].items():
+            attrs = {k: str(v) for k, v in job.items() if k not in ("interference_us", "timeline")}
+            graph.add_edge(node, jobs[name], 1.0, dict(role="schedules", name=name, **attrs))
+            for other, us in job.get("interference_us", {}).items():
+                graph.add_edge(jobs[name], jobs[other], 1.0, dict(role="delayed_by", work_us=str(us)))
+    for case in study.get("baseline", {}).get("cases", []):
+        graph.add_edge(index["rules"][case["chain"]], nodes[case["schedule"]], 1.0, dict(role="scheduled_as"))
+    for name, scenario in study["scenarios"].items():
+        for case in scenario["cases"]:
+            graph.add_edge(index["scenarios"][name], nodes[case["schedule"]], 1.0,
+                           dict(role="scheduled_as", chain=case["chain"], state=scenario["state"],
+                                shortlisted=name in study["shortlist"]))
 
 
 def record_clock(graph, report):

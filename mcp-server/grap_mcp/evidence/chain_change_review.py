@@ -203,7 +203,12 @@ def _details(scenario):
 
 def section(report):
     study = report["what_if"]
-    yield '<h2 id="what-if">What changes the reaction time?</h2><section>'
+    if "resources" in report:
+        yield ('<h2 id="what-if">Timing before CPU and bus scheduling</h2><section>'
+               '<p>This comparison ignores resource costs. Use the <a href="#resources">scheduled results</a> '
+               'above to check feasibility.</p>')
+    else:
+        yield '<h2 id="what-if">What changes the reaction time?</h2><section>'
     if study["state"] == "unavailable":
         yield f'<p>{_benefit(study)}</p></section>'
         return
